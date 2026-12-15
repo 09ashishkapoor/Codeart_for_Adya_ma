@@ -23,6 +23,18 @@ dist/
 /out/
 **/cut_cache/
 
+# Saved glyph looks (local taste, not source)
+/looks/
+
+# Transactional encoder temporaries and regression-test renders
+*.tmp.mp4
+*.temp.mp4
+*.partial.mp4
+.*.*.mp4
+*.test.mp4
+/test-output/
+/test_output/
+
 # Logs and operating-system/editor files
 *.log
 .DS_Store
@@ -30,3 +42,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Local ONNX models (large; download per STUDIO.md)
+/models/
+/depth_cache/

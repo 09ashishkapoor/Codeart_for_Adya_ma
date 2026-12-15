@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "style": "glyph",
+  "name": "neon",
+  "description": "Cool neon identity: cyan/magenta aura and band, cool bloom.",
+  "settings": {
+    "seconds": 10,
+    "seed": 1234,
+    "margin": 0.06,
+    "safe_area": true,
+    "bg": "key",
+    "crf": 18,
+    "reveal": 0,
+    "focus": [
+      0.5,
+      0.36
+    ],
+    "look": "neon"
+  }
+}

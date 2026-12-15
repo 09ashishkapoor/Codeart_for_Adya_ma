@@ -1,0 +1,19 @@
+{
+  "environment": {
+    "font": "consola.ttf",
+    "pillow": "13.0.0",
+    "numpy": "2.4.6"
+  },
+  "frame": 17,
+  "presets": {
+    "default": "1e67ccedb144b02a111923a7e959bb538fe8f61fb303749c388050bf6ccc2b86",
+    "temple": "ff7e56b3793d958905856f57f6950626bd494c5c15bf92ebc4d21e9e118c4d0a",
+    "engraving": "78b69befa2921008736cc0ad736cf41a9cb4c8a79d867b92e6e9a2bd207492c2",
+    "neon": "6248f0519fa65f4c9869b7a16925f06dc7377e9850856cff384cc4f7e85e3076",
+    "beat": "22d87617dc369ccf872f24dffc62f51ed4a4fcff575146247c2ec040e80ebf2d",
+    "warm": "f8aaee4d15e86b88ae0ac944117d4cc69bf9ffc3d8c216921fd55f90e54d8675",
+    "cool": "fd76861f7bb74b4caff6d1ac1fa6d04528ee7868fe8bbdd11a7623a5cdb69ae3",
+    "mono": "1b12c245071c4147a8b05ec49708b8453ba8bf8519a65b12ac37135497634067",
+    "glowless": "436c20030ddf4f7fd40f90cc2c9b025ca9d7871db2a2f006cfb01cd7c98645b0"
+  }
+}

@@ -1,556 +1,1709 @@
 #!/usr/bin/env python3
 """
-ASCII Reel Studio — a small desktop front-end for the reel generators.
+ASCII Reel Studio — PySide6 desktop front-end (Concept A: one-page studio).
 
-Pick a photo, pick a style, press Render.
-Runs ascii_reel.py (glyph art) or reveal_reel.py (line drawn, then filled)
-in a subprocess so the window stays responsive.
+Layout follows the job, left to right: photo -> style/length -> preview ->
+look cards -> render.  Advanced controls (look sliders, depth, overlays)
+are hidden until "Advanced" is on.  All rendering happens by shelling the
+existing engines (ascii_reel.py / reveal_reel.py); every headless helper
+lives in studio_gui_logic.py and is re-exported here for batch.py/tests.
 """
 
-import os
+from __future__ import annotations
+
+import io
 import queue
+import os
 import re
+import signal
+import shutil
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
-import tkinter as tk
-from tkinter import filedialog, messagebox
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QGridLayout,
+    QGroupBox, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
+    QScrollArea, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QSizePolicy,
+)
+from studio_common import StudioError, unique_output_path
+import look
+import preset_lab
+import render_preset
+import studio_settings
+import studio_runtime
 
-try:
-    from PIL import Image, ImageTk
-except Exception:  # pragma: no cover
-    Image = ImageTk = None
+# --- re-exported headless logic (batch.py + tests import these from here) ---
+from studio_gui_logic import (  # noqa: E402,F401
+    ACCENT, ACCENT_FG, ACCENT_HOVER, BASE, BG, BORDER, DEFAULT_FOCUS,
+    DEFAULT_PRESET, ERROR, FIELD, FONT_MONO, FONT_SMALL, FONT_TITLE, FONT_UI,
+    FONT_UI_B, IMAGE_SUFFIXES, LOG_MAX_LINES, LOG_MAX_PENDING, LOOK_GROUPS,
+    process_tree_command,
+    MUTED, OK, PANEL, POLL_BATCH, SCRIPT, REVEAL, STYLES, STYLE_MARGINS,
+    STYLE_SECONDS, TEXT, analyze_source_image, build_render_command,
+    classify_finish, describe_analysis, discover_presets,
+    plan_batch_items, _analysis_key, _preset_value, parse_focus,
+    renderer_popen_kwargs, resolve_path, run_renderer, terminate_process_tree,
+    validate_output_directory, validate_render_args,
+    cleanup_temporary_videos, output_artifact_paths,
+)
+from studio_common import resolve_frame_count  # noqa: E402,F401
 
-BASE = Path(__file__).resolve().parent
-SCRIPT = BASE / "ascii_reel.py"
-REVEAL = BASE / "reveal_reel.py"
-FPS = 30
-STYLES = {
-    "glyph": {"script": SCRIPT, "suffix": "_ascii", "label": "Glyph art"},
-    "line": {"script": REVEAL, "suffix": "_reveal", "label": "Line reveal"},
+STYLESHEET = f"""
+QMainWindow, QDialog {{ background:{BG}; color:{TEXT}; }}
+QWidget {{ color:{TEXT}; font-family:"Segoe UI"; font-size:13px; background:transparent; }}
+QGroupBox, QScrollArea, QScrollArea > QWidget > QWidget {{ background:{PANEL}; }}
+QLabel#muted {{ color:{MUTED}; }}
+QLabel#drop {{ border:2px dashed #3a3a4a; border-radius:12px; background:{FIELD};
+              padding:14px; color:{MUTED}; }}
+QLabel#drop:hover {{ border-color:{ACCENT}; color:{TEXT}; }}
+QGroupBox {{ border:1px solid {BORDER}; border-radius:12px; margin-top:14px;
+             padding-top:16px; font-weight:700; background:{PANEL}; }}
+QGroupBox::title {{ subcontrol-origin:margin; left:10px; padding:0 4px; color:{MUTED}; }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QListWidget {{
+    background:{FIELD}; border:1px solid {BORDER}; border-radius:8px;
+    padding:6px 8px; selection-background-color:{ACCENT}; }}
+QPushButton {{ background:{FIELD}; border:1px solid {BORDER}; border-radius:9px;
+               padding:7px 12px; }}
+QPushButton:hover {{ border-color:{MUTED}; }}
+QPushButton:checked {{ background:{ACCENT}; color:{ACCENT_FG}; font-weight:700; }}
+QPushButton#primary {{ background:{ACCENT}; color:{ACCENT_FG}; font-weight:800;
+                        font-size:15px; padding:11px 18px; border-color:{ACCENT}; }}
+QPushButton#primary:hover {{ background:{ACCENT_HOVER}; }}
+QPushButton#primary:disabled {{ background:{BORDER}; color:{MUTED}; border-color:{BORDER}; }}
+QPushButton#presetCard {{ text-align:left; padding:8px 10px; font-size:12px; color:#ffffff; }}
+QPushButton#presetCard:checked {{ border:2px solid {ACCENT}; }}
+QProgressBar {{ background:{FIELD}; border:1px solid {BORDER}; border-radius:5px;
+                height:12px; text-align:center; }}
+QProgressBar::chunk {{ background:{ACCENT}; border-radius:5px; }}
+QCheckBox {{ spacing:8px; }}
+QScrollArea {{ border:none; background:transparent; }}
+"""
+
+FAMILY_COLORS = {
+    "devotional": "#7a1f12", "print": "#8a5a2a", "signal": "#1f4a6a",
+    "motion": "#6a5a1a", "glyph": "#3a3a46", "frame": "#5a3a12",
+    "personal": "#6a2a4a",
 }
-STYLE_SECONDS = {"glyph": 10, "line": 7}
-
-# --- look -------------------------------------------------------------------
-BG = "#101014"
-PANEL = "#17171d"
-FIELD = "#1f1f28"
-BORDER = "#2b2b36"
-TEXT = "#e9e6de"
-MUTED = "#8b8794"
-ACCENT = "#eaa23c"
-ACCENT_HOVER = "#f6b95f"
-ACCENT_FG = "#1a1206"
-ERROR = "#e0554a"
-OK = "#5fbf8f"
-
-FONT_TITLE = ("Segoe UI Semibold", 18)
-FONT_UI = ("Segoe UI", 10)
-FONT_UI_B = ("Segoe UI Semibold", 10)
-FONT_SMALL = ("Segoe UI", 9)
-FONT_MONO = ("Consolas", 9)
+IMAGE_FILTER = "Images (*.jpg *.jpeg *.png *.webp *.avif *.bmp *.tif *.tiff)"
 
 
-def dpi_aware():
-    try:
-        from ctypes import windll
-        windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        pass
+def _pixmap_from_pil(im, max_w=520, max_h=760):
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    pix = QPixmap()
+    if not pix.loadFromData(buf.getvalue()):
+        return None
+    return pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
-class App(tk.Tk):
-    def __init__(self):
-        super().__init__()
-        self.title("ASCII Reel Studio")
-        self.configure(bg=BG)
-        self.geometry("960x930")
-        self.minsize(880, 860)
+def _open_path(path):
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
-        self.q = queue.Queue()
-        self.proc = None
-        self.running = False
-        self.output_path = None
-        self.photo = None
 
-        self.image_var = tk.StringVar()
-        self.out_var = tk.StringVar(value=str(Path.home() / "Documents" / "ascii_stuff" / "out"))
-        self.bg_var = tk.StringVar(value="auto")
-        self.style_var = tk.StringVar(value="line")
-        self.face_var = tk.StringVar(value="0.36")
-        self.length_var = tk.StringVar(value="7")
-        self._last_style = None
-        self.open_var = tk.BooleanVar(value=True)
-        self.status_var = tk.StringVar(value="Ready")
+class LookDialog(QDialog):
+    """Edit glyph look values (same field groups as the old Tk dialog)."""
 
+    def __init__(self, parent, values, on_apply, on_saved=None):
+        super().__init__(parent)
+        self.setWindowTitle("Glyph look")
+        self.values = dict(values)
+        self.on_apply = on_apply
+        self.on_saved = on_saved
+        self.defaults = look.default_values()
+        self.vars = {}
         self._build()
-        self._poll()
+        self.setMinimumWidth(520)
 
-        for v in (self.image_var, self.out_var, self.style_var):
-            v.trace_add("write", lambda *_: self._update_out_hint())
-        self._update_out_hint()
-        self.style_var.trace_add("write", lambda *_: self._sync_style())
-        self._sync_style()
-
-    # -- construction --------------------------------------------------------
     def _build(self):
-        self.p, self.total = 0, 1
+        layout = QVBoxLayout(self)
+        specs = {spec.dest: spec for spec in look.LOOK_FIELDS}
+        self.glow_check = QCheckBox("Enable glow")
+        self.glow_check.setChecked(self.values.get("glow", "auto") != "off")
+        for title, dests in LOOK_GROUPS:
+            group = QGroupBox(title.title())
+            form = QFormLayout(group)
+            if title == "GLOW":
+                form.addRow(self.glow_check)
+            for dest in dests:
+                if dest in specs:
+                    form.addRow(self._field_label(specs[dest]),
+                                self._make_field(specs[dest]))
+            layout.addWidget(group)
+        row = QHBoxLayout()
+        for text, slot in (("Reset", self._reset), ("Cancel", self.reject),
+                           ("Apply", self._apply)):
+            btn = QPushButton(text)
+            btn.clicked.connect(slot)
+            if text == "Apply":
+                btn.setObjectName("primary")
+            row.addWidget(btn)
+        layout.addLayout(row)
 
-        head = tk.Frame(self, bg=BG)
-        head.pack(fill="x", padx=20, pady=(18, 8))
+    @staticmethod
+    def _field_label(spec):
+        return QLabel(spec.flag.lstrip("-").replace("-", " ").title())
 
-        tk.Label(head, text="ASCII Reel Studio", bg=BG, fg=TEXT,
-                 font=FONT_TITLE).pack(side="left")
-        tk.Label(head, text="   photo → 1080×1920 · 30 fps · glyph or line",
-                 bg=BG, fg=MUTED, font=FONT_SMALL).pack(side="left", pady=(6, 0))
-
-        self.status = tk.Label(head, textvariable=self.status_var, bg=FIELD, fg=MUTED,
-                               font=FONT_SMALL, padx=10, pady=3)
-        self.status.pack(side="right")
-
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=20, pady=(4, 8))
-        body.columnconfigure(0, weight=3, uniform="c")
-        body.columnconfigure(1, weight=2, uniform="c")
-        body.rowconfigure(0, weight=1)
-
-        left = self._card(body)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        right = self._card(body)
-        right.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-
-        self._build_left(left)
-        self._build_right(right)
-
-        # progress + log
-        bottom = tk.Frame(self, bg=BG)
-        bottom.pack(fill="x", padx=20, pady=(0, 16))
-        self.progress = tk.Canvas(bottom, height=6, bg=FIELD, highlightthickness=0)
-        self.progress.pack(fill="x", pady=(0, 8))
-        self.progress.bind("<Configure>", lambda e: self._draw_progress(self.p, self.total))
-
-        self.log = tk.Text(bottom, height=7, bg=PANEL, fg=MUTED, font=FONT_MONO,
-                           relief="flat", padx=10, pady=8, wrap="word",
-                           insertbackground=TEXT, highlightthickness=1,
-                           highlightbackground=BORDER, state="disabled")
-        self.log.pack(fill="both", expand=True)
-
-    def _card(self, parent):
-        f = tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
-        return f
-
-    def _label(self, parent, text, muted=False, font=FONT_UI):
-        return tk.Label(parent, text=text, bg=PANEL, fg=MUTED if muted else TEXT,
-                        font=font, anchor="w")
-
-    def _entry(self, parent, var):
-        e = tk.Entry(parent, textvariable=var, bg=FIELD, fg=TEXT, font=FONT_SMALL,
-                     relief="flat", insertbackground=TEXT, highlightthickness=1,
-                     highlightbackground=BORDER, highlightcolor=ACCENT)
-        return e
-
-    def _ghost_button(self, parent, text, command):
-        b = tk.Button(parent, text=text, command=command, bg=FIELD, fg=TEXT,
-                      activebackground=BORDER, activeforeground=TEXT,
-                      font=FONT_SMALL, relief="flat", cursor="hand2",
-                      padx=10, pady=4, bd=0, highlightthickness=0)
-        b.bind("<Enter>", lambda e: b.configure(bg=BORDER))
-        b.bind("<Leave>", lambda e: b.configure(bg=FIELD))
-        return b
-
-    def _build_left(self, card):
-        pad = {"padx": 16, "pady": (0, 2)}
-
-        self._label(card, "SOURCE PHOTO", font=FONT_UI_B).pack(fill="x", padx=16, pady=(14, 4))
-        row = tk.Frame(card, bg=PANEL)
-        row.pack(fill="x", padx=16)
-        self.image_entry = self._entry(row, self.image_var)
-        self.image_entry.pack(side="left", fill="x", expand=True, ipady=5)
-        self._ghost_button(row, "Browse", self.pick_image).pack(side="left", padx=(8, 0))
-
-        self._label(card, "OUTPUT FOLDER", font=FONT_UI_B).pack(fill="x", padx=16, pady=(16, 4))
-        row = tk.Frame(card, bg=PANEL)
-        row.pack(fill="x", padx=16)
-        self.out_entry = self._entry(row, self.out_var)
-        self.out_entry.pack(side="left", fill="x", expand=True, ipady=5)
-        self._ghost_button(row, "Browse", self.pick_out).pack(side="left", padx=(8, 0))
-
-        self.out_hint = tk.Label(card, text="", bg=PANEL, fg=MUTED, font=FONT_SMALL,
-                                 anchor="w")
-        self.out_hint.pack(fill="x", padx=16, pady=(4, 0))
-
-        tk.Frame(card, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(16, 12))
-
-        cols = tk.Frame(card, bg=PANEL)
-        cols.pack(fill="x", padx=16)
-
-        left = tk.Frame(cols, bg=PANEL)
-        left.pack(side="left", fill="y")
-        self._label(left, "BACKGROUND", font=FONT_UI_B).pack(anchor="w", pady=(0, 2))
-        self._radio(left, "Auto cut", "auto").pack(anchor="w")
-        self._radio(left, "Black key", "key").pack(anchor="w")
-
-        right = tk.Frame(cols, bg=PANEL)
-        right.pack(side="left", fill="y", padx=(30, 0))
-        self._label(right, "STYLE", font=FONT_UI_B).pack(anchor="w", pady=(0, 2))
-        self._radio(right, "Glyph art", "glyph", self.style_var).pack(anchor="w")
-        self._radio(right, "Line reveal", "line", self.style_var).pack(anchor="w")
-
-        self.style_hint = tk.Label(card, text="", bg=PANEL, fg=MUTED, font=FONT_SMALL,
-                                   anchor="w", justify="left", wraplength=400)
-        self.style_hint.pack(fill="x", padx=16, pady=(6, 0))
-
-        self.face_row = tk.Frame(card, bg=PANEL)
-        self.face_row.pack(fill="x", padx=16, pady=(6, 0))
-        self.face_label = tk.Label(self.face_row, text="Reveal starts at", bg=PANEL,
-                                   fg=MUTED, font=FONT_SMALL)
-        self.face_label.pack(side="left")
-        self.face_spin = tk.Spinbox(self.face_row, from_=0.10, to=0.90, increment=0.01,
-                                    textvariable=self.face_var, width=5,
-                                    bg=FIELD, fg=TEXT, buttonbackground=FIELD, relief="flat",
-                                    font=FONT_UI, insertbackground=TEXT, highlightthickness=1,
-                                    highlightbackground=BORDER, justify="center")
-        self.face_spin.pack(side="left", padx=8, ipady=2)
-        self.face_note = tk.Label(self.face_row, text="face height", bg=PANEL,
-                                  fg=MUTED, font=FONT_SMALL)
-        self.face_note.pack(side="left")
-
-        tk.Frame(card, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(14, 10))
-
-        self._label(card, "LENGTH", font=FONT_UI_B).pack(fill="x", padx=16, pady=(0, 4))
-        row = tk.Frame(card, bg=PANEL)
-        row.pack(fill="x", padx=16)
-        spin = tk.Spinbox(row, from_=4, to=30, textvariable=self.length_var, width=4,
-                          bg=FIELD, fg=TEXT, buttonbackground=FIELD, relief="flat",
-                          font=FONT_UI, insertbackground=TEXT, highlightthickness=1,
-                          highlightbackground=BORDER, justify="center")
-        spin.pack(side="left", ipady=3)
-        tk.Label(row, text="seconds", bg=PANEL, fg=MUTED, font=FONT_SMALL).pack(side="left", padx=8)
-
-        tk.Frame(card, bg=BORDER, height=1).pack(fill="x", padx=16, pady=(18, 14))
-
-        self.render_btn = tk.Button(card, text="Render reel", command=self.start_render,
-                                    bg=ACCENT, fg=ACCENT_FG, activebackground=ACCENT_HOVER,
-                                    activeforeground=ACCENT_FG, font=FONT_UI_B,
-                                    relief="flat", cursor="hand2", padx=16, pady=9, bd=0,
-                                    highlightthickness=0)
-        self.render_btn.pack(fill="x", padx=16)
-        self.render_btn.bind("<Enter>", lambda e: self.render_btn.configure(bg=ACCENT_HOVER)
-                             if not self.running else None)
-        self.render_btn.bind("<Leave>", lambda e: self.render_btn.configure(bg=ACCENT)
-                             if not self.running else None)
-
-        self.cancel_btn = tk.Button(card, text="Cancel", command=self.cancel_render,
-                                    bg=PANEL, fg=MUTED, activebackground=PANEL,
-                                    activeforeground=TEXT, font=FONT_SMALL,
-                                    relief="flat", cursor="hand2", bd=0, highlightthickness=0,
-                                    state="disabled")
-        self.cancel_btn.pack(pady=(8, 0))
-
-        self.open_check = tk.Checkbutton(card, text="Open folder when finished",
-                                         variable=self.open_var, bg=PANEL, fg=MUTED,
-                                         activebackground=PANEL, activeforeground=TEXT,
-                                         selectcolor=FIELD, font=FONT_SMALL,
-                                         highlightthickness=0, bd=0, anchor="w")
-        self.open_check.pack(fill="x", padx=16, pady=(12, 14))
-
-    def _radio(self, parent, text, value, var=None):
-        return tk.Radiobutton(parent, text=text, value=value, variable=var or self.bg_var,
-                              bg=PANEL, fg=TEXT, activebackground=PANEL,
-                              activeforeground=TEXT, selectcolor=FIELD,
-                              font=FONT_SMALL, highlightthickness=0, bd=0)
-
-    def _build_right(self, card):
-        self._label(card, "PREVIEW", font=FONT_UI_B).pack(fill="x", padx=16, pady=(14, 8))
-
-        self.preview = tk.Label(card, bg=FIELD, fg=MUTED, text="choose a photo",
-                                font=FONT_SMALL, width=30, height=13)
-        self.preview.pack(fill="both", expand=True, padx=16)
-
-        self.meta = tk.Label(card, text="", bg=PANEL, fg=TEXT, font=FONT_SMALL,
-                             anchor="w", justify="left")
-        self.meta.pack(fill="x", padx=16, pady=(10, 0))
-
-        self.hint = tk.Label(card, text="", bg=PANEL, fg=MUTED, font=FONT_SMALL,
-                             anchor="w", justify="left", wraplength=250)
-        self.hint.pack(fill="x", padx=16, pady=(2, 14))
-
-    # -- actions -------------------------------------------------------------
-    def _update_out_hint(self):
-        img = self.image_var.get().strip().strip('"')
-        stem = Path(img).stem if img else "photo"
-        suffix = STYLES[self.style_var.get()]["suffix"]
-        self.out_hint.configure(text=f"writes  {stem}{suffix}.mp4")
-
-    def _sync_style(self):
-        style = self.style_var.get()
-        line = style == "line"
-
-        # each engine gets its own natural length; only move the value when the
-        # field still holds the other engine's default
-        target = str(STYLE_SECONDS[style])
-        try:
-            current = float(self.length_var.get())
-        except Exception:
-            current = None
-        if self._last_style is None:
-            self.length_var.set(target)
-        elif current is not None and abs(current - STYLE_SECONDS[self._last_style]) < 1e-6:
-            self.length_var.set(target)
-        self._last_style = style
-
-        self.face_spin.configure(state="normal" if line else "disabled")
-        tone = MUTED if line else BORDER
-        self.face_label.configure(fg=tone)
-        self.face_note.configure(fg=tone)
-        self.style_hint.configure(
-            text=("Contours are plotted as pen strokes, then colour floods in from the face. "
-                  "Best on a subject with a clean silhouette.") if line else
-            ("Brightness becomes glyph density; edges become directional characters. "
-             "Seamless ten second loop."))
-        self._update_out_hint()
-
-    def pick_image(self):
-        p = filedialog.askopenfilename(
-            title="Choose a photo",
-            filetypes=[("Images", "*.jpg *.jpeg *.png *.webp *.avif *.bmp *.tif *.tiff"),
-                       ("All files", "*.*")])
-        if not p:
-            return
-        self.image_var.set(p)
-        self._analyze(p)
-
-    def pick_out(self):
-        p = filedialog.askdirectory(title="Choose an output folder")
-        if p:
-            self.out_var.set(p)
-
-    def _analyze(self, path):
-        w = h = 0
-        corners = 0.0
-        try:
-            im = Image.open(path).convert("RGB")
-            w, h = im.size
-            small = im.resize((40, 40))
-            import numpy as np
-            a = np.asarray(small, dtype=np.float32)
-            border = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
-            corners = float(border.mean() / 255.0)
-            self._show_thumb(im)
-        except Exception as e:
-            self.log_line(f"could not read image: {e}")
-
-        if w and h:
-            ratio = w / h
-            if abs(ratio - 9 / 16) < 0.03:
-                shape = "9:16 — fills the frame"
-            elif 0.6 <= ratio <= 0.82:
-                shape = "portrait — fits with thin bars"
-            elif ratio < 0.6:
-                shape = "very tall — side bars"
-            elif ratio <= 1.05:
-                shape = "square — large top/bottom bars"
-            else:
-                shape = "wide — subject will be small"
-            self.meta.configure(text=f"{w} × {h}   ·   {shape}")
-
-            if corners > 0.30:
-                self.bg_var.set("auto")
-                self.hint.configure(
-                    text=f"Light background detected ({int(corners*100)}% border brightness). "
-                         f"Auto cut is selected; black key would leave it as glyphs.",
-                    fg=MUTED)
-            else:
-                self.bg_var.set("key")
-                self.hint.configure(
-                    text="Dark background detected. Black key keeps it clean and is faster; "
-                         "auto cut also works.",
-                    fg=MUTED)
-
-    def _show_thumb(self, im):
-        if ImageTk is None:
-            return
-        im = im.copy()
-        im.thumbnail((330, 330))
-        self.photo = ImageTk.PhotoImage(im)
-        self.preview.configure(image=self.photo, text="", width=im.width, height=im.height)
-
-    # -- render --------------------------------------------------------------
-    def start_render(self):
-        if self.running:
-            return
-        img = self.image_var.get().strip().strip('"')
-        outdir = self.out_var.get().strip().strip('"')
-
-        if not img or not Path(img).is_file():
-            messagebox.showerror("No photo", "Choose an input photo first.")
-            return
-        if not outdir:
-            messagebox.showerror("No output folder", "Choose an output folder.")
-            return
-        try:
-            secs = float(self.length_var.get())
-            if not (3 <= secs <= 60):
-                raise ValueError
-        except Exception:
-            messagebox.showerror("Bad length", "Length must be a number between 3 and 60 seconds.")
-            return
-
-        outdir = Path(outdir)
-        try:
-            outdir.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            messagebox.showerror("Output folder", f"Cannot create folder:\n{e}")
-            return
-
-        style = STYLES[self.style_var.get()]
-        out = outdir / (Path(img).stem + style["suffix"] + ".mp4")
-        frames = int(secs * FPS)
-
-        if self.style_var.get() == "line":
+    def _make_field(self, spec):
+        raw = str(self.values.get(spec.dest, self.defaults.get(spec.dest, "")))
+        if spec.kind == "choice":
+            combo = QComboBox()
+            combo.addItems(list(spec.choices))
+            if raw in spec.choices:
+                combo.setCurrentText(raw)
+            self.vars[spec.dest] = combo
+            return combo
+        if spec.kind == "color":
+            wrap = QWidget()
+            lay = QHBoxLayout(wrap)
+            lay.setContentsMargins(0, 0, 0, 0)
+            edit = QLineEdit(raw)
+            pick = QPushButton("Pick")
+            pick.clicked.connect(lambda: self._pick_color(edit))
+            lay.addWidget(edit)
+            lay.addWidget(pick)
+            self.vars[spec.dest] = edit
+            return wrap
+        if spec.kind == "int":
+            spin = QSpinBox()
+            spin.setRange(int(spec.low or 0), int(spec.high or 9999))
             try:
-                face = float(self.face_var.get())
-                if not (0.0 <= face <= 1.0):
-                    raise ValueError
-            except Exception:
-                messagebox.showerror("Bad focus", "Reveal start must be between 0 and 1.")
-                return
-            cmd = [sys.executable, str(style["script"]), img,
-                   "--bg", self.bg_var.get(),
-                   "--focus", f"0.5,{face:.2f}",
-                   "-o", str(out),
-                   "--seconds", f"{secs:g}",
-                   "--frames", str(frames)]
-        else:
-            cmd = [sys.executable, str(style["script"]), img,
-                   "--bg", self.bg_var.get(),
-                   "-o", str(out),
-                   "--frames", str(frames)]
-
-        self.output_path = out
-        self.total = frames
-        self.p = 0
-        self._draw_progress(0, frames)
-        self._clear_log()
-        self.log_line("$ " + " ".join(f'"{c}"' if " " in c else c for c in cmd))
-        self.log_line("")
-
-        self.running = True
-        self.render_btn.configure(state="disabled", bg=BORDER, fg=MUTED)
-        self.cancel_btn.configure(state="normal", fg=TEXT)
-        self._status("Rendering…", MUTED)
-
-        t = threading.Thread(target=self._worker, args=(cmd,), daemon=True)
-        t.start()
-
-    def _worker(self, cmd):
-        try:
-            self.proc = subprocess.Popen(
-                cmd, cwd=str(BASE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=1,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            for line in self.proc.stdout:
-                self.q.put(("line", line.rstrip()))
-            code = self.proc.wait()
-            self.q.put(("done", code))
-        except Exception as e:
-            self.q.put(("line", f"error: {e}"))
-            self.q.put(("done", -1))
-
-    def cancel_render(self):
-        if self.proc and self.running:
-            self.log_line("cancelling…")
-            try:
-                self.proc.terminate()
-            except Exception:
+                spin.setValue(int(float(raw or 0)))
+            except ValueError:
                 pass
+            self.vars[spec.dest] = spin
+            return spin
+        if spec.kind == "float":
+            spin = QDoubleSpinBox()
+            spin.setRange(float(spec.low or 0.0), float(spec.high or 9999.0))
+            spin.setSingleStep(0.05)
+            try:
+                spin.setValue(float(raw or 0))
+            except ValueError:
+                pass
+            self.vars[spec.dest] = spin
+            return spin
+        edit = QLineEdit(raw)
+        self.vars[spec.dest] = edit
+        return edit
 
-    # -- queue / log ---------------------------------------------------------
+    def _pick_color(self, edit):
+        color = QColorDialog.getColor(QColor("#eaa23c"), self, "Pick colour")
+        if color.isValid():
+            edit.setText(color.name())
+
+    def _collect(self):
+        values = dict(self.values)
+        for dest, widget in self.vars.items():
+            if isinstance(widget, QComboBox):
+                values[dest] = widget.currentText()
+            elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                values[dest] = repr(widget.value())
+            else:
+                values[dest] = widget.text().strip()
+        if not self.glow_check.isChecked():
+            values["bloom"] = "0"
+            values["aura"] = "off"
+        return values
+
+    def _reset(self):
+        self.values = dict(self.defaults)
+        for dest, widget in self.vars.items():
+            raw = str(self.defaults.get(dest, ""))
+            if isinstance(widget, QComboBox) and raw in widget.itemText(0) or \
+                    isinstance(widget, QComboBox):
+                idx = widget.findText(raw)
+                if idx >= 0:
+                    widget.setCurrentIndex(idx)
+            elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                try:
+                    widget.setValue(float(raw or 0))
+                except ValueError:
+                    pass
+            elif isinstance(widget, QLineEdit):
+                widget.setText(raw)
+
+    def _apply(self):
+        values = self._collect()
+        try:
+            look.look_from_values(values)
+        except StudioError as exc:
+            QMessageBox.warning(self, "Look", str(exc))
+            return
+        self.on_apply(values)
+        self.accept()
+
+
+class BatchDialog(QDialog):
+    """Queue editor + sequential runner (manifest written by batch.run_batch)."""
+
+    def __init__(self, parent, *, images, outdir, style, seconds, bg, preset,
+                 fx_values=None, look_values=None, reveal=0.0, focus=DEFAULT_FOCUS,
+                 runner=None):
+        super().__init__(parent)
+        self.setWindowTitle("Batch queue")
+        self.resize(820, 600)
+        self._outdir = outdir
+        self._style = style
+        self._seconds = seconds
+        self._bg = bg
+        self._focus = focus
+        self._fx = fx_values
+        self._look = look_values or {}
+        self._reveal = reveal
+        self._runner = runner
+        self._cancel = threading.Event()
+        self._queue = queue.Queue()
+        self._running = False
+
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        for text, slot in (("Add photos…", self._add_files),
+                           ("Add folder…", self._add_folder),
+                           ("Remove", self._remove), ("↑", lambda: self._move(-1)),
+                           ("↓", lambda: self._move(1))):
+            btn = QPushButton(text)
+            btn.clicked.connect(slot)
+            row.addWidget(btn)
+        layout.addLayout(row)
+        self.list_widget = QListWidget()
+        self.list_widget.setDragDropMode(QListWidget.InternalMove)
+        layout.addWidget(self.list_widget)
+        self.preset_combo = QComboBox()
+        self.preset_combo.addItems(discover_presets())
+        self.preset_combo.setCurrentText(preset or DEFAULT_PRESET)
+        form = QFormLayout()
+        form.addRow("Render preset", self.preset_combo)
+        form.addRow("Output folder", QLabel(outdir or "(choose in main window)"))
+        layout.addLayout(form)
+        self.status = QLabel("Add photos, reorder, then Start.")
+        layout.addWidget(self.status)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(LOG_MAX_LINES)
+        layout.addWidget(self.log)
+        row = QHBoxLayout()
+        self.start_btn = QPushButton("Start batch")
+        self.start_btn.setObjectName("primary")
+        self.start_btn.clicked.connect(self._start)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self._cancel_batch)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.reject)
+        row.addWidget(self.start_btn)
+        row.addWidget(self.cancel_btn)
+        row.addWidget(close_btn)
+        layout.addLayout(row)
+        for path in images or []:
+            self._append(path)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start(100)
+
+    # -- queue editing ------------------------------------------------------
+    def _append(self, path):
+        text = str(path)
+        if text and self.list_widget.findItems(text, Qt.MatchExactly) == []:
+            self.list_widget.addItem(text)
+
+    def _paths(self):
+        return [self.list_widget.item(i).text()
+                for i in range(self.list_widget.count())]
+
+    def _add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add photos", "", IMAGE_FILTER)
+        for path in paths:
+            self._append(path)
+
+    def _add_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Add folder of photos")
+        if folder:
+            for path in sorted(Path(folder).iterdir()):
+                if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES:
+                    self._append(str(path))
+
+    def _remove(self):
+        for item in self.list_widget.selectedItems():
+            self.list_widget.takeItem(self.list_widget.row(item))
+
+    def _move(self, step):
+        row = self.list_widget.currentRow()
+        new = row + step
+        if 0 <= row < self.list_widget.count() and 0 <= new < self.list_widget.count():
+            item = self.list_widget.takeItem(row)
+            self.list_widget.insertItem(new, item)
+            self.list_widget.setCurrentRow(new)
+
+    # -- running ------------------------------------------------------------
+    def _start(self):
+        if self._running:
+            return
+        paths = self._paths()
+        if not paths:
+            QMessageBox.information(self, "Batch queue", "Add at least one photo.")
+            return
+
+        def work():
+            try:
+                from studio_gui_logic import plan_batch_items as plan
+                items = plan(
+                    paths, self._outdir, style=self._style, seconds=self._seconds,
+                    bg=self._bg, focus=self._focus, look_values=self._look,
+                    fx_values=self._fx, reveal=self._reveal,
+                    preset=self.preset_combo.currentText(),
+                )
+                self._queue.put(("planned", len(items)))
+
+                def on_start(index, item):
+                    self._queue.put(("start", index, Path(item.image).name))
+
+                def on_finish(index, record):
+                    self._queue.put(("finish", index, record))
+
+                records = (self._runner or self._default_runner())(
+                    items, manifest_dir=self._outdir, cancel_event=self._cancel,
+                    on_start=on_start, on_finish=on_finish)
+                self._queue.put(("done", records))
+            except Exception as exc:  # GUI boundary
+                self._queue.put(("error", str(exc)))
+
+        self._running = True
+        self._cancel.clear()
+        self.start_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _default_runner():
+        import batch as batch_module
+        return batch_module.run_batch
+
+    def _cancel_batch(self):
+        self._cancel.set()
+        self.status.setText("Cancelling…")
+
     def _poll(self):
         try:
             while True:
+                msg = self._queue.get_nowait()
+                kind = msg[0]
+                if kind == "planned":
+                    self.status.setText(f"Rendering {msg[1]} item(s)…")
+                elif kind == "start":
+                    self.status.setText(f"[{msg[1] + 1}] {msg[2]}")
+                elif kind == "finish":
+                    record = msg[2]
+                    self.log.appendPlainText(
+                        f"[{record['index'] + 1}] {record['image']} -> {record['status']}")
+                elif kind == "done":
+                    self._running = False
+                    self.start_btn.setEnabled(True)
+                    self.cancel_btn.setEnabled(False)
+                    ok = sum(1 for r in msg[1] if r["status"] == "ok")
+                    self.status.setText(f"Done: {ok}/{len(msg[1])} ok · manifest in {self._outdir}")
+                elif kind == "error":
+                    self._running = False
+                    self.start_btn.setEnabled(True)
+                    self.cancel_btn.setEnabled(False)
+                    self.status.setText("Failed — see log")
+                    self.log.appendPlainText(msg[1])
+        except queue.Empty:
+            pass
+
+
+class App(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("ASCII Reel Studio")
+        self.setAcceptDrops(True)
+        self.resize(1320, 880)
+        self.setMinimumSize(980, 640)
+
+        self.q = queue.Queue()
+        self._still_q = queue.Queue()
+        self._log_pending = []
+        self._analysis = None
+        self.proc = None
+        self._proc_lock = threading.Lock()
+        self.cancel_event = None
+        self.worker_thread = None
+        self.running = False
+        self._job_kind = "render"
+        self._close_after_finish = False
+        self.output_path = None
+        self.photo_pixmap = None
+        self.still_pixmap = None
+        self.p, self.total = 0, 1
+
+        self.settings = studio_settings.load_settings()
+        self._recent = list(self.settings.get("recent") or [])
+        remembered_out = self.settings.get("out") or str(
+            studio_runtime.default_output_dir(BASE)
+        )
+        self.look_values = look.default_values()
+        self._look_current = "default"
+        self._last_style = None
+        self._preview_mode = "photo"
+        import tempfile
+        self._preview_dir = Path(tempfile.mkdtemp(prefix="ascii_preview_"))
+        self._catalog = []
+        self._family = "all"
+        self._selected_preset = DEFAULT_PRESET
+
+        self._build(str(remembered_out))
+        self._refresh_preset_cards()
+        self._sync_style()
+        self._update_out_hint()
+        self._update_look_summary()
+
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start(90)
+
+    # -- construction ---------------------------------------------------------
+    def _build(self, remembered_out):
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(10)
+
+        # top bar
+        top = QHBoxLayout()
+        title = QLabel("ASCII Reel Studio")
+        title.setStyleSheet("font-size:19px;font-weight:700;")
+        top.addWidget(title)
+        self.top_summary = QLabel()
+        self.top_summary.setObjectName("muted")
+        top.addWidget(self.top_summary)
+        top.addStretch(1)
+        self.advanced_check = QCheckBox("Advanced")
+        self.advanced_check.toggled.connect(
+            lambda checked: self.advanced_panel.setVisible(bool(checked)))
+        top.addWidget(self.advanced_check)
+        batch_btn = QPushButton("▤ Batch queue")
+        batch_btn.clicked.connect(self.open_batch)
+        top.addWidget(batch_btn)
+        root.addLayout(top)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        root.addLayout(body, 1)
+        body.addWidget(self._build_left(remembered_out), 0)
+        body.addWidget(self._build_center(), 1)
+        body.addWidget(self._build_right(), 0)
+        root.addWidget(self._build_bottom())
+
+    def _group(self, title):
+        box = QGroupBox(title)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(6)
+        return box, lay
+
+    def _build_left(self, remembered_out):
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        panel = QWidget()
+        lay = QVBoxLayout(panel)
+        lay.setSpacing(10)
+
+        self.drop_label = QLabel(
+            "🖼  Drop a photo anywhere here\nor click to browse")
+        self.drop_label.setObjectName("drop")
+        self.drop_label.setAlignment(Qt.AlignCenter)
+        self.drop_label.mousePressEvent = lambda e: self.pick_image()
+        lay.addWidget(self.drop_label)
+
+        box, bl = self._group("1 · Photo")
+        row = QHBoxLayout()
+        self.image_edit = QLineEdit()
+        self.image_edit.setPlaceholderText("Photo path…")
+        self.image_edit.setMinimumWidth(40)
+        self.image_edit.editingFinished.connect(self._on_image_typed)
+        browse = QPushButton("Browse")
+        browse.clicked.connect(self.pick_image)
+        self.recent_btn = QPushButton("Recent…")
+        self.recent_btn.clicked.connect(self._show_recent_menu)
+        row.addWidget(self.image_edit, 1)
+        row.addWidget(browse)
+        row.addWidget(self.recent_btn)
+        bl.addLayout(row)
+        self.meta_label = QLabel()
+        self.meta_label.setObjectName("muted")
+        bl.addWidget(self.meta_label)
+        self.hint_label = QLabel()
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setObjectName("muted")
+        bl.addWidget(self.hint_label)
+        lay.addWidget(box)
+
+        box, bl = self._group("Output")
+        row = QHBoxLayout()
+        self.out_edit = QLineEdit(remembered_out)
+        self.out_edit.textChanged.connect(self._update_out_hint)
+        out_btn = QPushButton("Browse")
+        out_btn.clicked.connect(self.pick_out)
+        row.addWidget(self.out_edit, 1)
+        row.addWidget(out_btn)
+        bl.addLayout(row)
+        self.overwrite_check = QCheckBox("Overwrite existing")
+        self.overwrite_check.toggled.connect(self._update_out_hint)
+        bl.addWidget(self.overwrite_check)
+        self.open_check = QCheckBox("Open folder when finished")
+        self.open_check.setChecked(True)
+        bl.addWidget(self.open_check)
+        lay.addWidget(box)
+
+        box, bl = self._group("2 · Style & length")
+        self.bg_group = QButtonGroup(self)
+        bg_row = QHBoxLayout()
+        bl.addWidget(QLabel("Background"))
+        self.bg_auto = QRadioButton("✂ Auto cut")
+        self.bg_key = QRadioButton("⬛ Black key")
+        self.bg_group.addButton(self.bg_auto)
+        self.bg_group.addButton(self.bg_key)
+        self.bg_auto.setChecked(True)
+        bg_row.addWidget(self.bg_auto)
+        bg_row.addWidget(self.bg_key)
+        bl.addLayout(bg_row)
+        self.style_group = QButtonGroup(self)
+        self.style_glyph = QRadioButton("Glyph loop (seamless)")
+        self.style_line = QRadioButton("Line reveal (one-shot)")
+        self.style_glyph.setChecked(True)
+        self.style_group.addButton(self.style_glyph)
+        self.style_group.addButton(self.style_line)
+        self.style_glyph.toggled.connect(lambda c: c and self._sync_style())
+        self.style_line.toggled.connect(lambda c: c and self._sync_style())
+        bl.addWidget(self.style_glyph)
+        bl.addWidget(self.style_line)
+        self.style_hint = QLabel()
+        self.style_hint.setWordWrap(True)
+        self.style_hint.setObjectName("muted")
+        bl.addWidget(self.style_hint)
+        self.face_row = QWidget()
+        fr = QHBoxLayout(self.face_row)
+        fr.setContentsMargins(0, 0, 0, 0)
+        fr.addWidget(QLabel("Line origin (face height)"))
+        self.face_spin = QDoubleSpinBox()
+        self.face_spin.setRange(0.05, 0.95)
+        self.face_spin.setSingleStep(0.01)
+        self.face_spin.setValue(0.36)
+        fr.addWidget(self.face_spin)
+        bl.addWidget(self.face_row)
+        len_row = QHBoxLayout()
+        len_row.addWidget(QLabel("Length"))
+        self._len_group = QButtonGroup(self)
+        self._len_chips = {}
+        for secs in (6, 7, 10, 12):
+            chip = QPushButton(f"{secs}s")
+            chip.setCheckable(True)
+            chip.clicked.connect(lambda _=False, s=secs: self._set_length(s))
+            self._len_group.addButton(chip)
+            self._len_chips[secs] = chip
+            len_row.addWidget(chip)
+        self.length_spin = QSpinBox()
+        self.length_spin.setRange(4, 30)
+        self.length_spin.setValue(10)
+        self.length_spin.setSuffix(" s")
+        self.length_spin.setFixedWidth(76)
+        self.length_spin.setMinimumWidth(0)
+        self.length_spin.valueChanged.connect(self._sync_len_chips)
+        len_row.addWidget(self.length_spin)
+        bl.addLayout(len_row)
+        lay.addWidget(box)
+
+        self.advanced_panel = QWidget()
+        al = QVBoxLayout(self.advanced_panel)
+        al.setSpacing(10)
+        box, bl = self._group("Look (glyph)")
+        row = QHBoxLayout()
+        self.look_combo = QComboBox()
+        self.look_combo.addItems(self._look_names())
+        self.look_combo.currentTextChanged.connect(self._select_look)
+        edit_btn = QPushButton("Edit…")
+        edit_btn.clicked.connect(self.edit_look)
+        row.addWidget(self.look_combo, 1)
+        row.addWidget(edit_btn)
+        bl.addLayout(row)
+        self.look_summary = QLabel()
+        self.look_summary.setWordWrap(True)
+        self.look_summary.setObjectName("muted")
+        bl.addWidget(self.look_summary)
+        al.addWidget(box)
+
+        box, bl = self._group("Glyph FX")
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(["braille", "ramp"])
+        bl.addWidget(self._labeled("Characters", self.mode_combo))
+        self.depth_check = QCheckBox("Depth (3D focus / defocus blur)")
+        self.depth_check.toggled.connect(self._sync_depth)
+        bl.addWidget(self.depth_check)
+        self.depth_strength = self._dbl(0.0, 1.0, 0.25, 0.05)
+        self.depth_focus = self._dbl(0.0, 1.0, 0.4, 0.05)
+        self.depth_defocus = self._dbl(0.0, 1.0, 0.0, 0.05)
+        bl.addWidget(self._labeled("Depth strength", self.depth_strength))
+        bl.addWidget(self._labeled("Focus point (0 left · 1 right)", self.depth_focus))
+        bl.addWidget(self._labeled("Defocus (0 = sharp)", self.depth_defocus))
+        self.depth_preprocess = QComboBox()
+        self.depth_preprocess.addItems(["auto", "imagenet-rgb", "imagenet-bgr", "none"])
+        bl.addWidget(self._labeled("Model preprocessing", self.depth_preprocess))
+        default_depth = BASE / "models" / "depth_anything_v2_small.onnx"
+        row = QHBoxLayout()
+        self.depth_model_edit = QLineEdit(
+            str(default_depth) if default_depth.is_file() else "")
+        self.depth_model_edit.setPlaceholderText("Depth ONNX model path…")
+        model_btn = QPushButton("Model…")
+        model_btn.clicked.connect(self.choose_depth_model)
+        row.addWidget(self.depth_model_edit, 1)
+        row.addWidget(model_btn)
+        bl.addLayout(row)
+        self.fx_summary = QLabel()
+        self.fx_summary.setObjectName("muted")
+        bl.addWidget(self.fx_summary)
+        al.addWidget(box)
+
+        box, bl = self._group("Text on the reel (optional)")
+        self.title_edit = QLineEdit()
+        self.mantra_edit = QLineEdit()
+        self.end_edit = QLineEdit()
+        self.hud_edit = QLineEdit()
+        self.caption_edit = QLineEdit()
+        for label, edit in (("Title", self.title_edit), ("Mantra", self.mantra_edit),
+                            ("End card", self.end_edit), ("HUD", self.hud_edit),
+                            ("Caption (.txt beside video)", self.caption_edit)):
+            bl.addWidget(self._labeled(label, edit))
+        self.guides_check = QCheckBox("Instagram safe-area guides")
+        bl.addWidget(self.guides_check)
+        self.reveal_spin = self._dbl(0.0, 10.0, 0.0, 0.5)
+        bl.addWidget(self._labeled("Reveal intro seconds (0 = off)", self.reveal_spin))
+        al.addWidget(box)
+        lay.addWidget(self.advanced_panel)
+        self.advanced_panel.setVisible(False)
+        lay.addStretch(1)
+        scroll.setWidget(panel)
+        scroll.setMinimumWidth(350)
+        scroll.setMaximumWidth(400)
+        return scroll
+
+    @staticmethod
+    def _dbl(lo, hi, val, step):
+        spin = QDoubleSpinBox()
+        spin.setRange(lo, hi)
+        spin.setSingleStep(step)
+        spin.setValue(val)
+        return spin
+
+    @staticmethod
+    def _labeled(label, widget):
+        wrap = QWidget()
+        lay = QVBoxLayout(wrap)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        cap = QLabel(label)
+        cap.setObjectName("muted")
+        lay.addWidget(cap)
+        lay.addWidget(widget)
+        return wrap
+
+    def _build_center(self):
+        box, lay = self._group("Preview")
+        row = QHBoxLayout()
+        self._preview_group = QButtonGroup(self)
+        self._preview_buttons = {}
+        for mode, text in (("photo", "Photo"), ("still", "Still"),
+                           ("draft", "Last still")):
+            btn = QPushButton(text)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _=False, m=mode: self._set_preview_mode(m))
+            self._preview_group.addButton(btn)
+            self._preview_buttons[mode] = btn
+            row.addWidget(btn)
+            if mode == "photo":
+                btn.setChecked(True)
+        row.addStretch(1)
+        size_lbl = QLabel("1080×1920 · 30fps")
+        size_lbl.setObjectName("muted")
+        row.addWidget(size_lbl)
+        lay.addLayout(row)
+        self.preview_label = QLabel("Choose a photo — drop it anywhere\nin this window")
+        self.preview_label.setAlignment(Qt.AlignCenter)
+        self.preview_label.setObjectName("drop")
+        self.preview_label.setMinimumHeight(380)
+        lay.addWidget(self.preview_label, 1)
+        self.preview_state = QLabel(
+            "Pick a look on the right; the still preview updates here.")
+        self.preview_state.setWordWrap(True)
+        self.preview_state.setObjectName("muted")
+        lay.addWidget(self.preview_state)
+        return box
+
+    def _build_right(self):
+        box, lay = self._group("3 · Pick a look")
+        self.preset_search = QLineEdit()
+        self.preset_search.setPlaceholderText("Search looks… (try “ash”)")
+        self.preset_search.textChanged.connect(self._refresh_preset_cards)
+        lay.addWidget(self.preset_search)
+        chips_scroll = QScrollArea()
+        chips_scroll.setWidgetResizable(True)
+        chips_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        chips_scroll.setMaximumHeight(44)
+        chips = QWidget()
+        self._family_row = QHBoxLayout(chips)
+        self._family_row.setContentsMargins(0, 0, 0, 0)
+        self._family_group = QButtonGroup(self)
+        for fam in ("all", "devotional", "print", "signal", "motion",
+                    "glyph", "frame", "personal"):
+            btn = QPushButton(fam)
+            btn.setCheckable(True)
+            btn.setStyleSheet("font-size:11px;padding:4px 7px;")
+            btn.setMinimumWidth(0)
+            btn.clicked.connect(lambda _=False, f=fam: self._set_family(f))
+            self._family_group.addButton(btn)
+            self._family_row.addWidget(btn)
+            if fam == "all":
+                btn.setChecked(True)
+        self._family_row.addStretch(1)
+        chips_scroll.setWidget(chips)
+        lay.addWidget(chips_scroll)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        cards = QWidget()
+        self._cards_grid = QGridLayout(cards)
+        self._cards_grid.setSpacing(8)
+        scroll.setWidget(cards)
+        lay.addWidget(scroll, 1)
+
+        self.preset_info = QLabel()
+        self.preset_info.setWordWrap(True)
+        self.preset_info.setObjectName("muted")
+        lay.addWidget(self.preset_info)
+        row = QGridLayout()
+        for i, (text, slot) in enumerate((("Still preview", self.preview_still),
+                           ("Audition 6s", self.audition),
+                           ("Save current…", self.save_current_preset),
+                           ("Import…", self.import_preset))):
+            btn = QPushButton(text)
+            btn.setMinimumWidth(0)
+            btn.clicked.connect(slot)
+            row.addWidget(btn, i // 2, i % 2)
+        lay.addLayout(row)
+        box.setMinimumWidth(320)
+        box.setMaximumWidth(380)
+        return box
+
+    def _build_bottom(self):
+        wrap = QWidget()
+        lay = QVBoxLayout(wrap)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        row = QHBoxLayout()
+        self.out_hint = QLabel()
+        self.out_hint.setObjectName("muted")
+        row.addWidget(self.out_hint, 1)
+        self.status_label = QLabel("Ready")
+        row.addWidget(self.status_label)
+        lay.addLayout(row)
+        self.progress = QProgressBar()
+        lay.addWidget(self.progress)
+        row = QHBoxLayout()
+        self.still_btn = QPushButton("Save still PNG")
+        self.still_btn.clicked.connect(self.save_still)
+        row.addWidget(self.still_btn)
+        self.proof_btn = QPushButton("6-frame proof")
+        self.proof_btn.clicked.connect(lambda: self.proof_render(full=False))
+        row.addWidget(self.proof_btn)
+        row.addStretch(1)
+        self.cancel_btn = QPushButton("■ Cancel")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self.cancel_render)
+        row.addWidget(self.cancel_btn)
+        self.render_btn = QPushButton("▶  Render reel")
+        self.render_btn.setObjectName("primary")
+        self.render_btn.clicked.connect(self.start_render)
+        row.addWidget(self.render_btn)
+        self.log_toggle = QPushButton("Details ▸")
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.toggled.connect(
+            lambda checked: self.log_widget.setVisible(bool(checked)))
+        row.addWidget(self.log_toggle)
+        lay.addLayout(row)
+        self.done_bar = QWidget()
+        drow = QHBoxLayout(self.done_bar)
+        drow.setContentsMargins(0, 0, 0, 0)
+        self.done_label = QLabel()
+        drow.addWidget(self.done_label)
+        for text, slot in (("Open video", self._open_output_file),
+                           ("Open folder", self._open_folder),
+                           ("Copy caption", self._copy_caption)):
+            btn = QPushButton(text)
+            btn.clicked.connect(slot)
+            drow.addWidget(btn)
+        lay.addWidget(self.done_bar)
+        self.done_bar.setVisible(False)
+        self.log_widget = QPlainTextEdit()
+        self.log_widget.setReadOnly(True)
+        self.log_widget.setMaximumBlockCount(LOG_MAX_LINES)
+        self.log_widget.setMinimumHeight(110)
+        self.log_widget.setVisible(False)
+        lay.addWidget(self.log_widget)
+        return wrap
+
+    # -- small accessors --------------------------------------------------------
+    def _style(self):
+        return "line" if self.style_line.isChecked() else "glyph"
+
+    def _bg(self):
+        return "key" if self.bg_key.isChecked() else "auto"
+
+    def _set_bg(self, value):
+        (self.bg_key if value == "key" else self.bg_auto).setChecked(True)
+
+    def _image_path(self):
+        return self.image_edit.text().strip().strip('"')
+
+    def _outdir(self):
+        return self.out_edit.text().strip().strip('"')
+
+    def _preset(self):
+        return None if self._selected_preset == DEFAULT_PRESET else self._selected_preset
+
+    def _overlay(self):
+        return {
+            "title": self.title_edit.text().strip(),
+            "mantra": self.mantra_edit.text().strip(),
+            "end_card": self.end_edit.text().strip(),
+            "hud": self.hud_edit.text().strip(),
+            "caption": self.caption_edit.text().strip(),
+            "guides": self.guides_check.isChecked(),
+        }
+
+    def _set_length(self, secs):
+        self.length_spin.setValue(int(secs))
+
+    def _sync_len_chips(self, value):
+        for secs, chip in self._len_chips.items():
+            chip.setChecked(secs == value)
+
+    def _set_preview_mode(self, mode):
+        self._preview_mode = mode
+        for name, btn in getattr(self, "_preview_buttons", {}).items():
+            btn.setChecked(name == mode)
+        self._show_preview()
+
+    # -- photo ------------------------------------------------------------------
+    def pick_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a photo", "", IMAGE_FILTER)
+        if path:
+            self._load_photo(path)
+
+    def _on_image_typed(self):
+        path = self._image_path()
+        if path and Path(path).is_file():
+            self._load_photo(path)
+
+    def _load_photo(self, path):
+        self.image_edit.setText(str(path))
+        self._remember_image(str(path))
+        self._remember_out(self._outdir())
+        self._ensure_analysis(str(path))
+        self._update_out_hint()
+
+    def set_photo(self, path):
+        """Public hook used by drag-drop and tests."""
+        self._load_photo(path)
+
+    def _show_recent_menu(self):
+        if not self._recent:
+            self.log_line("No recent images yet.")
+            return
+        menu = self._recent_menu()
+        menu.popup(self.recent_btn.mapToGlobal(
+            self.recent_btn.rect().bottomLeft()))
+
+    def _recent_menu(self):
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        for path in self._recent:
+            menu.addAction(Path(path).name or path,
+                           lambda p=path: self._load_photo(p))
+        return menu
+
+    def pick_out(self):
+        folder = QFileDialog.getExistingDirectory(self, "Choose output folder")
+        if folder:
+            self.out_edit.setText(folder)
+            self._remember_out(folder)
+
+    def _remember_image(self, path):
+        try:
+            studio_settings.remember_image(str(path))
+            self._recent = studio_settings.recent_images()
+        except StudioError as exc:
+            self.log_line(f"Could not save recent images: {exc}")
+
+    def _remember_out(self, path):
+        if str(path).strip():
+            try:
+                studio_settings.remember_out(str(path).strip())
+            except StudioError as exc:
+                self.log_line(f"Could not save output folder: {exc}")
+
+    # -- analysis -----------------------------------------------------------------
+    def _clear_analysis(self):
+        self._analysis = None
+        self.photo_pixmap = None
+        self.still_pixmap = None
+        self.preview_label.setPixmap(QPixmap())
+        self.preview_label.setText("Choose a photo — drop it anywhere\nin this window")
+        self.meta_label.setText("")
+        self.hint_label.setText("")
+
+    def _apply_analysis(self, record):
+        self.photo_pixmap = _pixmap_from_pil(record["image"].copy())
+        self.meta_label.setText(record["meta"])
+        self.hint_label.setText(record["hint"])
+        self._set_bg(record["bg"])
+        self._show_preview()
+
+    def _show_preview(self):
+        pix = self.still_pixmap if self._preview_mode in ("still", "draft") \
+            else self.photo_pixmap
+        if pix is None:
+            self.preview_label.setPixmap(QPixmap())
+            self.preview_label.setText("Choose a photo — drop it anywhere\nin this window")
+            return
+        self.preview_label.setText("")
+        self.preview_label.setPixmap(pix.scaled(
+            self.preview_label.width(), self.preview_label.height(),
+            Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _analyze(self, path):
+        self._clear_analysis()
+        try:
+            im, w, h, corners = analyze_source_image(path)
+        except Exception as exc:
+            self.log_line(f"Could not read image: {exc}")
+            self._status("Analysis failed", ERROR)
+            return False
+        record = describe_analysis(w, h, corners)
+        record["image"] = im
+        try:
+            record["key"] = _analysis_key(path)
+        except (OSError, RuntimeError):
+            record["key"] = None
+        self._analysis = record
+        self._apply_analysis(record)
+        return True
+
+    def _ensure_analysis(self, path):
+        try:
+            key = _analysis_key(path)
+        except (OSError, RuntimeError) as exc:
+            self._clear_analysis()
+            self.log_line(f"Could not read image: {exc}")
+            self._status("Analysis failed", ERROR)
+            return False
+        record = self._analysis
+        if key is not None and record is not None and record.get("key") == key:
+            self._apply_analysis(record)
+            return True
+        return self._analyze(path)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._show_preview()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        urls = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        images = [p for p in urls if Path(p).suffix.lower() in IMAGE_SUFFIXES]
+        if images:
+            self._load_photo(images[0])
+            event.acceptProposedAction()
+
+    # -- style / fx sync ---------------------------------------------------------
+    def _sync_style(self):
+        style = self._style()
+        line = style == "line"
+        target = STYLE_SECONDS[style]
+        if self._last_style is None or \
+                self.length_spin.value() == STYLE_SECONDS[self._last_style]:
+            self.length_spin.setValue(target)
+        self._last_style = style
+        self.face_row.setVisible(line)
+        self.style_hint.setText(
+            "Contours are plotted as pen strokes, then colour floods in from "
+            "the face. One-shot arc; it does not loop seamlessly."
+            if line else
+            "Brightness becomes glyph density. Seamless loop of the chosen "
+            "duration; add a Reveal intro in Advanced for a drawn opening.")
+        self._sync_depth()
+        self._refresh_preset_cards()
+        self._update_out_hint()
+        self._update_fx_summary()
+
+    def _sync_depth(self, *_args):
+        line = self._style() == "line"
+        enabled = not line and self.depth_check.isChecked()
+        for widget in (self.depth_strength, self.depth_focus, self.depth_defocus,
+                       self.depth_model_edit, self.depth_preprocess):
+            widget.setEnabled(enabled)
+        self.mode_combo.setEnabled(not line)
+        self.depth_check.setEnabled(not line)
+        self._update_fx_summary()
+
+    def _update_fx_summary(self):
+        if self._style() == "line":
+            self.fx_summary.setText("Line reveal uses its own palette.")
+            return
+        text = self.mode_combo.currentText()
+        if self.depth_check.isChecked():
+            model = Path(self.depth_model_edit.text()).name or "no model"
+            text += f" · depth on · {model}"
+            if self.depth_defocus.value() > 0:
+                text += f" · defocus {self.depth_defocus.value():g}"
+        else:
+            text += " · depth off"
+        self.fx_summary.setText(text)
+
+    def choose_depth_model(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose a depth ONNX model", "", "ONNX model (*.onnx);;All files (*)")
+        if path:
+            self.depth_model_edit.setText(path)
+            self._sync_depth()
+
+    def _fx_values(self):
+        values = {
+            "mode": self.mode_combo.currentText().strip(),
+            "depth": "on" if self.depth_check.isChecked() else "off",
+            "depth_strength": repr(self.depth_strength.value()),
+            "depth_focus": repr(self.depth_focus.value()),
+            "depth_defocus": repr(self.depth_defocus.value()),
+            "depth_model": self.depth_model_edit.text().strip().strip('"'),
+            "depth_preprocess": self.depth_preprocess.currentText(),
+        }
+        if values["depth"] == "on":
+            if not values["depth_model"]:
+                raise StudioError(
+                    "Choose a local Depth Anything/MiDaS ONNX model for depth.")
+            model = resolve_path(values["depth_model"])
+            if not model.is_file():
+                raise StudioError(f"Depth model not found: {model}")
+            values["depth_model"] = str(model)
+        look.look_from_values(values)
+        return values
+
+    # -- look ---------------------------------------------------------------------
+    def _look_names(self):
+        names = list(look.PRESETS)
+        names.extend(n for n in look.saved_looks() if n not in names)
+        names.append("custom")
+        return names
+
+    def _select_look(self, name):
+        if not name:
+            return
+        if name == "custom":
+            self.look_values["look"] = ""
+        else:
+            try:
+                resolved = look.look_from_values({"look": name})
+            except StudioError as exc:
+                QMessageBox.warning(self, "Look", str(exc))
+                self.look_combo.setCurrentText(self._look_current)
+                return
+            self.look_values = look.values_from_look(resolved)
+            self.look_values["look"] = "" if name == "default" else name
+        self._look_current = name
+        self._update_look_summary()
+
+    def _apply_look_values(self, values):
+        self.look_values = dict(values)
+        try:
+            resolved = look.look_from_values(values)
+        except StudioError:
+            resolved = None
+        name = "default" if resolved == look.DEFAULT_LOOK else "custom"
+        self._look_current = name
+        idx = self.look_combo.findText(name)
+        if idx < 0:
+            self.look_combo.addItem(name)
+            idx = self.look_combo.count() - 1
+        self.look_combo.setCurrentIndex(idx)
+        self._update_look_summary()
+        self.log_line("Look updated.")
+
+    def _update_look_summary(self):
+        try:
+            self.look_summary.setText(look.describe(self.look_values))
+        except StudioError as exc:
+            self.look_summary.setText(str(exc))
+
+    def edit_look(self):
+        LookDialog(self, self.look_values, self._apply_look_values).exec()
+
+    # -- preset cards ---------------------------------------------------------------
+    def _set_family(self, family):
+        self._family = family
+        for btn in self._family_group.buttons():
+            btn.setChecked(btn.text() == family)
+        self._refresh_preset_cards()
+
+    def refresh_preset_menu(self):
+        """Keep cards in sync after import/save (name kept for old callers)."""
+        self._refresh_preset_cards()
+
+    def _refresh_preset_cards(self):
+        if not hasattr(self, "_cards_grid"):
+            return
+        while self._cards_grid.count():
+            item = self._cards_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        style = "reveal" if self._style() == "line" else "glyph"
+        self._catalog = preset_lab.preset_catalog(style)
+        query = self.preset_search.text().strip().lower()
+        items = [it for it in self._catalog
+                 if (self._family in ("all", it["family"]))
+                 and (not query or query in it["name"].lower()
+                      or query in " ".join(it["tags"]).lower()
+                      or query in (it["intent"] or it["description"]).lower())]
+        cards = [("default", "personal", "Engine defaults — no preset file")]
+        cards += [(it["name"], it["family"], it["intent"] or it["description"])
+                  for it in items]
+        for i, (name, family, desc) in enumerate(cards):
+            card = QPushButton()
+            card.setObjectName("presetCard")
+            card.setCheckable(True)
+            card.setChecked(name == self._selected_preset)
+            color = FAMILY_COLORS.get(family, "#3a3a46")
+            card.setStyleSheet(f"background:{color};")
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            card.setMinimumWidth(0)
+            card.setText(f"{name}\n{family}")
+            card.setToolTip(desc or name)
+            card.clicked.connect(lambda _=False, n=name, d=desc, f=family:
+                                 self._select_preset(n, d, f))
+            self._cards_grid.addWidget(card, i // 2, i % 2)
+            card._preset_name = name
+        self._card_buttons = [self._cards_grid.itemAt(i).widget()
+                              for i in range(self._cards_grid.count())]
+        self._update_out_hint()
+
+    def _select_preset(self, name, desc="", family="personal"):
+        self._selected_preset = name
+        for btn in getattr(self, "_card_buttons", []):
+            btn.setChecked(getattr(btn, "_preset_name", "") == name)
+        self.preset_info.setText(f"{family} · {desc}" if desc else family)
+        self._update_out_hint()
+        if name != DEFAULT_PRESET and self._image_path() and \
+                Path(self._image_path()).is_file():
+            self.preview_still()
+
+    def _require_photo(self):
+        path = self._image_path()
+        if not path or not Path(path).is_file():
+            QMessageBox.information(self, "No photo",
+                                    "Choose a photo first — drop it on the window.")
+            return None
+        return path
+
+    def preview_still(self):
+        source = self._require_photo()
+        preset = self._preset()
+        if source is None or preset is None:
+            return
+        self.preview_state.setText(f"Rendering still for {preset}…")
+        target = self._preview_dir / f"preview_{preset}.png"
+
+        def work():
+            try:
+                path = preset_lab.render_preset_still(
+                    source, preset, target, seconds=3.0, overwrite=True)
+                self._still_q.put(("ok", str(path)))
+            except Exception as exc:  # GUI boundary
+                self._still_q.put(("error", str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def save_still(self):
+        source = self._require_photo()
+        if source is None or self.running:
+            return
+        outdir = Path(self._outdir())
+        try:
+            outdir = resolve_path(outdir)
+            validate_output_directory(outdir)
+            outdir.mkdir(parents=True, exist_ok=True)
+        except (StudioError, OSError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Output folder", str(exc))
+            return
+        stem = Path(source).stem
+        preset = self._preset()
+        if preset:
+            target = outdir / f"{stem}_{preset}_still.png"
+
+            def work():
+                try:
+                    path = preset_lab.render_preset_still(
+                        source, preset, target, overwrite=False)
+                    self._still_q.put(("saved", str(path)))
+                except Exception as exc:  # GUI boundary
+                    self._still_q.put(("error", str(exc)))
+
+            self.preview_state.setText("Saving still…")
+            threading.Thread(target=work, daemon=True).start()
+            return
+        target = outdir / f"{stem}{STYLES[self._style()]['suffix']}_still.png"
+        target = unique_output_path(target, scheme="timestamp", caption=False)
+        cmd = [
+            *studio_runtime.renderer_command(
+                self._style(), script=STYLES[self._style()]["script"],
+            ),
+            source, "--bg", self._bg(), "--still", "3", "-o", str(target),
+        ]
+        if self._style() == "glyph":
+            cmd += look.look_cli_args(self.look_values)
+            try:
+                cmd += look.look_cli_args(self._fx_values())
+            except StudioError as exc:
+                QMessageBox.warning(self, "Glyph FX", str(exc))
+                return
+        self._start_job(cmd, target, "still")
+
+    def audition(self):
+        preset = self._preset()
+        if preset is None:
+            QMessageBox.information(self, "Audition", "Pick a look card first.")
+            return
+        if self._require_photo() is None:
+            return
+        self.style_glyph.setChecked(True)
+        self._selected_preset = preset
+        self.length_spin.setValue(6)
+        self.start_render()
+
+    def save_current_preset(self):
+        if self._style() != "glyph":
+            QMessageBox.information(
+                self, "Save preset",
+                "Switch to Glyph loop before saving a v2 preset.")
+            return
+        try:
+            values = dict(self.look_values)
+            values.update(self._fx_values())
+            render = {"seconds": float(self.length_spin.value()), "seed": 1234,
+                      "margin": 0.06, "safe_area": True, "bg": self._bg(),
+                      "crf": 18, "reveal": float(self.reveal_spin.value()),
+                      "focus": [0.5, float(self.face_spin.value() or 0.36)]}
+        except (StudioError, ValueError) as exc:
+            QMessageBox.warning(self, "Save preset", str(exc))
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save current as preset", str(render_preset.PRESET_DIR),
+            "Preset JSON (*.json)")
+        if not path:
+            return
+        try:
+            payload = preset_lab.build_preset_v2(
+                Path(path).stem, look_values=values, render=render,
+                family="personal", tags=["personal", "gui"],
+                intent="saved from the GUI")
+            saved = preset_lab.save_preset_v2(path, payload)
+        except (StudioError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Save preset", str(exc))
+            return
+        self._refresh_preset_cards()
+        self.log_line(f"Saved preset {saved.name}")
+
+    def import_preset(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import preset", str(Path.home()), "Preset JSON (*.json)")
+        if not path:
+            return
+        try:
+            dest = preset_lab.import_preset(path)
+        except (StudioError, OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import preset", str(exc))
+            return
+        self._refresh_preset_cards()
+        self.log_line(f"Imported {dest.name}")
+
+    # -- output hint ------------------------------------------------------------------
+    def _update_out_hint(self, *_args):
+        if not hasattr(self, "out_hint"):
+            return
+        img = self._image_path()
+        stem = Path(img).stem if img else "photo"
+        suffix = STYLES[self._style()]["suffix"]
+        name = f"{stem}{suffix}.mp4"
+        outdir = self._outdir()
+        preset = self._selected_preset
+        summary = f"{preset} → {name}"
+        self.top_summary.setText(summary)
+        if not outdir:
+            self.out_hint.setText(f"Writes {outdir}/{name}" if outdir else f"Writes {name}")
+            return
+        try:
+            base = (resolve_path(outdir) / name).resolve()
+            target = unique_output_path(
+                base, overwrite=bool(self.overwrite_check.isChecked()),
+                scheme="timestamp", caption=bool(self.caption_edit.text().strip()))
+        except (StudioError, OSError, RuntimeError, ValueError):
+            self.out_hint.setText(f"Writes {name}")
+            return
+        self.out_hint.setText(f"Writes  {target}")
+
+    # -- batch --------------------------------------------------------------------------
+    def open_batch(self):
+        try:
+            fx = self._fx_values() if self._style() != "line" else None
+        except (StudioError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Glyph FX", str(exc))
+            return
+        import batch as batch_module
+        focus = DEFAULT_FOCUS if self._style() != "line" \
+            else f"0.5,{self.face_spin.value():g}"
+        BatchDialog(
+            self, images=list(self._recent), outdir=self._outdir(),
+            style=self._style(), seconds=float(self.length_spin.value()),
+            bg=self._bg(), preset=self._selected_preset, fx_values=fx,
+            look_values=self.look_values, reveal=float(self.reveal_spin.value()),
+            focus=focus, runner=batch_module.run_batch).exec()
+
+    # -- render ---------------------------------------------------------------------------
+    def _validated_inputs(self):
+        """Return (img, outdir, secs) or raise StudioError with a user message."""
+        img_text = self._image_path()
+        if not img_text:
+            raise StudioError("Choose a photo first.")
+        img = resolve_path(img_text)
+        if not img.is_file():
+            raise StudioError("Choose a photo first.")
+        if not self._outdir():
+            raise StudioError("Choose an output folder.")
+        outdir = validate_output_directory(resolve_path(self._outdir()))
+        return img, outdir, float(self.length_spin.value())
+
+    def start_render(self):
+        self.proof_render(full=True)
+
+    def proof_render(self, full=True):
+        if self.running:
+            return
+        try:
+            img, outdir, secs = self._validated_inputs()
+        except (StudioError, OSError, RuntimeError, ValueError) as exc:
+            QMessageBox.warning(self, "Check settings", str(exc))
+            return
+        style_key = self._style()
+        try:
+            fx = self._fx_values() if style_key != "line" else None
+        except (StudioError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Glyph FX", str(exc))
+            return
+        overwrite = bool(self.overwrite_check.isChecked())
+        overlay = self._overlay()
+        suffix = STYLES[style_key]["suffix"] if full else "_proof"
+        # proof always gets a fresh timestamped name and never overwrites
+        try:
+            base = (outdir / (img.stem + suffix + ".mp4")).resolve()
+            out = unique_output_path(
+                base, overwrite=overwrite and full, scheme="timestamp",
+                caption=bool(overlay["caption"]) and full)
+            focus = f"0.5,{self.face_spin.value():g}" if style_key == "line" \
+                else DEFAULT_FOCUS
+            frames = resolve_frame_count(secs, 0)["frames"]
+            build_render_command(
+                img, out, style=style_key, seconds=secs, bg=self._bg(),
+                focus=focus, look_values=self.look_values, fx_values=fx,
+                reveal=float(self.reveal_spin.value()), preset=self._preset(),
+                overwrite=overwrite and full, **overlay)
+        except (StudioError, ValueError, OSError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Check settings", str(exc))
+            return
+        self._remember_image(str(img))
+        self._remember_out(str(outdir))
+        if not self._ensure_analysis(str(img)):
+            QMessageBox.warning(
+                self, "Bad photo", "The photo could not be fully decoded. See Details.")
+            return
+        try:
+            cmd = build_render_command(
+                img, out, style=style_key, seconds=secs, bg=self._bg(),
+                focus=focus, look_values=self.look_values, fx_values=fx,
+                reveal=float(self.reveal_spin.value()), preset=self._preset(),
+                overwrite=overwrite and full, **overlay)
+            if not full:
+                cmd = cmd[:]
+                idx = cmd.index("--seconds")
+                cmd[idx + 1] = format(secs, ".17g")
+                cmd.insert(idx + 2, "--frames")
+                cmd.insert(idx + 3, "6")
+                for flag in ("--title", "--mantra", "--end-card", "--hud", "--caption"):
+                    if flag in cmd:
+                        j = cmd.index(flag)
+                        del cmd[j:j + 2]
+                if "--guides" in cmd:
+                    cmd.remove("--guides")
+            outdir.mkdir(parents=True, exist_ok=True)
+        except (StudioError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Cannot start render", str(exc))
+            return
+        self._start_job(cmd, out, "render" if full else "proof", frames=frames)
+
+    def _start_job(self, cmd, out, kind, frames=None):
+        if self.running:
+            return
+        self.output_path = out
+        self._job_kind = kind
+        self.total = frames or 1
+        self.p = 0
+        self._draw_progress(0, self.total)
+        self._clear_log()
+        self.log_line("$ " + subprocess.list2cmdline([str(c) for c in cmd]))
+        cancel_event = threading.Event()
+        self.cancel_event = cancel_event
+        with self._proc_lock:
+            self.proc = None
+        self.running = True
+        self._close_after_finish = False
+        self.render_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.done_bar.setVisible(False)
+        self._status("Rendering…" if kind == "render" else "Rendering proof…", MUTED)
+
+        def work():
+            run_renderer(cmd, cwd=BASE, output_path=out,
+                         cancel_event=cancel_event, messages=self.q,
+                         on_process=self._set_proc)
+
+        thread = threading.Thread(target=work, daemon=True)
+        self.worker_thread = thread
+        thread.start()
+
+    def _set_proc(self, proc):
+        with self._proc_lock:
+            self.proc = proc
+
+    def _request_cancel(self):
+        event = self.cancel_event
+        if event is None or event.is_set():
+            return False
+        event.set()
+        self.cancel_btn.setEnabled(False)
+        self._status("Cancelling…", ACCENT)
+        self.log_line("Cancelling…")
+        with self._proc_lock:
+            proc = self.proc
+        if proc is not None:
+            threading.Thread(target=self._terminate_quietly, args=(proc,),
+                             daemon=True).start()
+        return True
+
+    def _terminate_quietly(self, proc):
+        try:
+            terminate_process_tree(proc)
+        except Exception as exc:
+            self.q.put(("line", f"Could not stop renderer immediately: {exc}"))
+
+    def cancel_render(self):
+        if self.running:
+            self._request_cancel()
+
+    def closeEvent(self, event):
+        if not self.running:
+            super().closeEvent(event)
+            return
+        confirm = QMessageBox.question(
+            self, "Render in progress",
+            "Cancel the current render and close ASCII Reel Studio?")
+        if confirm == QMessageBox.Yes:
+            self._close_after_finish = True
+            self._request_cancel()
+            event.ignore()
+        else:
+            event.ignore()
+
+    # -- queue / log -----------------------------------------------------------------------
+    def _poll(self):
+        processed = 0
+        try:
+            while processed < POLL_BATCH:
                 msg = self.q.get_nowait()
+                processed += 1
                 if msg[0] == "line":
                     self._handle_line(msg[1])
                 elif msg[0] == "done":
                     self._finish(msg[1])
         except queue.Empty:
             pass
-        self.after(90, self._poll)
+        self._flush_log()
+        self._poll_still()
+
+    def _poll_still(self):
+        try:
+            while True:
+                kind, payload = self._still_q.get_nowait()
+                if kind == "error":
+                    self.preview_state.setText(f"Still failed: {payload}")
+                    self.log_line(f"Still failed: {payload}")
+                else:
+                    from PIL import Image as PILImage
+                    with PILImage.open(payload) as im:
+                        self.still_pixmap = _pixmap_from_pil(im.copy())
+                    self._set_preview_mode("still")
+                    self._show_preview()
+                    self.preview_state.setText(
+                        f"{'Saved' if kind == 'saved' else 'Preview'}: {payload}")
+                    self.log_line(f"Still: {payload}")
+        except queue.Empty:
+            pass
+        except Exception as exc:
+            self.log_line(f"Could not show still: {exc}")
 
     def _handle_line(self, line):
         if not line.strip():
             return
+        if re.match(r"^\s*(?:✓\s*)?wrote\b", line):
+            return
         m = re.search(r"frame\s+(\d+)/(\d+)", line)
         if m:
-            self.p = int(m.group(1))
-            self.total = int(m.group(2))
-            self._draw_progress(self.p, self.total)
-            self.status_var.set(f"Rendering… {int(100*self.p/max(1,self.total))}%")
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                return
+            self._draw_progress(int(m.group(1)), int(m.group(2)))
             return
         self.log_line(line)
 
-    def _finish(self, code):
+    def _finish(self, result):
+        if not self.running:
+            return
+        output = Path(result.get("output") or self.output_path)
+        cancelled = bool(result.get("cancelled")) or (
+            self.cancel_event is not None and self.cancel_event.is_set())
+        state = classify_finish(result.get("code"), output, cancelled=cancelled,
+                                error=result.get("error"))
+        close_after = self._close_after_finish
+        cleanup_error = None
+        if state != "success":
+            from studio_common import cleanup_temporary_videos
+            try:
+                cleanup_temporary_videos(output)
+            except Exception as exc:
+                cleanup_error = str(exc)
         self.running = False
-        self.proc = None
-        self.render_btn.configure(state="normal", bg=ACCENT, fg=ACCENT_FG)
-        self.cancel_btn.configure(state="disabled", fg=MUTED)
-        if code == 0:
-            self.p = self.total
-            self._draw_progress(self.total, self.total)
-            self._status("Done", OK)
-            self.log_line("")
-            self.log_line(f"✓ wrote {self.output_path}")
-            if self.open_var.get():
-                self._open_folder()
-        else:
-            self._status("Stopped", ERROR)
-            self.log_line("")
-            self.log_line(f"renderer exited with code {code}")
+        self._close_after_finish = False
+        self.cancel_event = None
+        self.worker_thread = None
+        self.output_path = output
+        with self._proc_lock:
+            self.proc = None
+        self.render_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        try:
+            if state == "success":
+                self._draw_progress(self.total, self.total)
+                self._status("Done", OK)
+                self.log_line(f"✓ wrote {output}")
+                self.done_label.setText(f"✓ {output.name}")
+                self.done_bar.setVisible(True)
+                if self.open_check.isChecked() and self._job_kind == "render":
+                    self._open_folder()
+            elif state == "cancelled":
+                self._status("Cancelled", ERROR)
+                self.log_line("Cancelled — renderer stopped.")
+            else:
+                self._status("Failed", ERROR)
+                if result.get("error"):
+                    self.log_line(f"Failed: {result['error']}")
+                elif result.get("code") != 0:
+                    self.log_line(
+                        f"Failed: renderer exited with code {result.get('code')}.")
+                else:
+                    self.log_line(f"Failed: expected output was not created: {output}")
+            if cleanup_error:
+                self.log_line(f"could not clean temporary video: {cleanup_error}")
+        finally:
+            if close_after:
+                self.close()
 
     def _open_folder(self):
-        if not self.output_path:
-            return
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(str(Path(self.output_path).parent))
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(Path(self.output_path).parent)])
-            else:
-                subprocess.Popen(["xdg-open", str(Path(self.output_path).parent)])
-        except Exception as e:
-            self.log_line(f"could not open folder: {e}")
+        if self.output_path:
+            _open_path(Path(self.output_path).parent)
+
+    def _open_output_file(self):
+        if self.output_path:
+            _open_path(self.output_path)
+
+    def _copy_caption(self):
+        caption = self.caption_edit.text().strip()
+        sidecar = Path(str(self.output_path) + ".caption.txt") \
+            if self.output_path else None
+        text = caption
+        if not text and sidecar and sidecar.is_file():
+            text = sidecar.read_text(encoding="utf-8")
+        if text:
+            QApplication.clipboard().setText(text)
+            self._status("Caption copied", OK)
+        else:
+            self._status("No caption to copy", MUTED)
 
     def _status(self, text, color):
-        self.status_var.set(text)
-        self.status.configure(fg=color)
+        self.status_label.setText(text)
+        self.status_label.setStyleSheet(f"color:{color};")
 
     def log_line(self, text):
-        self.log.configure(state="normal")
-        self.log.insert("end", text + "\n")
-        self.log.see("end")
-        self.log.configure(state="disabled")
+        pending = self._log_pending
+        pending.append(text)
+        if len(pending) > LOG_MAX_PENDING:
+            del pending[:len(pending) - LOG_MAX_PENDING]
+
+    def _flush_log(self):
+        if not self._log_pending:
+            return
+        lines, self._log_pending = self._log_pending, []
+        self.log_widget.appendPlainText("\n".join(lines))
 
     def _clear_log(self):
-        self.log.configure(state="normal")
-        self.log.delete("1.0", "end")
-        self.log.configure(state="disabled")
+        self._log_pending = []
+        self.log_widget.clear()
 
-    # -- progress bar --------------------------------------------------------
     def _draw_progress(self, value, total):
-        self.p, self.total = value, max(1, total)
-        self.progress.delete("all")
-        w = max(1, self.progress.winfo_width())
-        h = int(self.progress["height"])
-        frac = min(1.0, value / self.total)
-        self.progress.create_rectangle(0, 0, w, h, fill=FIELD, outline="")
-        if frac > 0:
-            self.progress.create_rectangle(0, 0, int(w * frac), h, fill=ACCENT, outline="")
+        self.p, self.total = int(value), max(1, int(total))
+        pct = int(100 * min(1.0, self.p / self.total))
+        self.progress.setRange(0, 100)
+        self.progress.setValue(pct)
+        if self.total > 1:
+            self.status_label.setText(f"Rendering… {pct}% · frame {self.p}/{self.total}")
+
+
+def main(argv=None):
+    args = list(argv if argv is not None else sys.argv)
+    app = QApplication(args)
+    app.setStyleSheet(STYLESHEET)
+    window = App()
+    window.show()
+    # `pythonw ascii_gui.py photo.jpg` opens straight onto that photo.
+    for arg in args[1:]:
+        if Path(arg).is_file() and Path(arg).suffix.lower() in IMAGE_SUFFIXES:
+            window.set_photo(arg)
+            break
+    return app.exec()
 
 
 if __name__ == "__main__":
-    dpi_aware()
-    App().mainloop()
+    raise SystemExit(main())

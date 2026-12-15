@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ASCII Reel Studio — GUI mockups (pick a direction)</title>
+<style>
+:root{--bg:#101014;--panel:#17171d;--field:#1f1f28;--border:#2b2b36;--text:#eceaf2;--muted:#9a97a8;--accent:#eaa23c;--accent2:#f6b95f;--ok:#5ec97a;--radius:14px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+.mono{font-family:Consolas,monospace}.muted{color:var(--muted)}.small{font-size:12px}
+.top{position:sticky;top:0;z-index:9;background:#14141bd9;backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:12px 20px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.top b{font-size:17px}.pill{border:1px solid var(--border);background:var(--field);color:var(--text);border-radius:999px;padding:7px 14px;cursor:pointer}
+.pill.on{background:var(--accent);color:#1a1206;border-color:var(--accent);font-weight:700}
+.wrap{max-width:1380px;margin:0 auto;padding:18px 20px 60px}
+.note{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;margin:14px 0}
+.concept{display:none}.concept.on{display:block}
+h2{margin:22px 0 4px}h3{margin:0 0 8px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:16px}
+/* A layout */
+.a-grid{display:grid;grid-template-columns:250px minmax(300px,1fr) 340px;gap:14px;align-items:start}
+@media(max-width:1050px){.a-grid{grid-template-columns:1fr}}
+.drop{border:2px dashed #3a3a4a;border-radius:12px;padding:16px;text-align:center;background:var(--field);cursor:pointer}
+.drop:hover{border-color:var(--accent)}
+.thumb{height:120px;border-radius:10px;background:linear-gradient(160deg,#3a2410,#7a3b12 45%,#1c0f06);display:flex;align-items:center;justify-content:center;font-size:34px;color:#ffd9a0}
+.seg{display:flex;background:var(--field);border:1px solid var(--border);border-radius:10px;padding:3px;gap:3px}
+.seg button{flex:1;border:0;background:transparent;color:var(--muted);border-radius:8px;padding:8px 6px;cursor:pointer;font:inherit;font-size:13px}
+.seg button.on{background:var(--accent);color:#1a1206;font-weight:700}
+.chips{display:flex;gap:6px;flex-wrap:wrap}.chip{border:1px solid var(--border);background:var(--field);color:var(--text);border-radius:999px;padding:5px 11px;cursor:pointer;font-size:12.5px}
+.chip.on{background:var(--text);color:#14141b;font-weight:700}
+input[type=text],input[type=number]{width:100%;background:var(--field);border:1px solid var(--border);color:var(--text);border-radius:9px;padding:9px 10px;font:inherit}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.stage{aspect-ratio:9/16;max-height:640px;margin:0 auto;width:100%;border-radius:16px;border:1px solid var(--border);position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 32%,#8a4a16,#2a1406 62%,#0d0906)}
+.stage .glyph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:20px;line-height:1.05;color:#ffe2b0;white-space:pre;text-align:center;text-shadow:0 0 18px #eaa23c88;padding:20px}
+.badge{position:absolute;top:10px;left:10px;background:#000a;border:1px solid var(--border);border-radius:999px;padding:3px 9px;font-size:11px}
+.badge2{position:absolute;top:10px;right:10px;background:var(--accent);color:#1a1206;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700}
+.stage .cap{position:absolute;bottom:12px;left:0;right:0;text-align:center;color:#ffe9c4;font-size:13px;letter-spacing:.14em}
+.lookgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:10px}
+.look{border:2px solid var(--border);border-radius:12px;overflow:hidden;cursor:pointer;background:var(--field);text-align:left;color:var(--text);padding:0;font:inherit}
+.look.on{border-color:var(--accent)}
+.look .art{height:74px;display:flex;align-items:center;justify-content:center;font-size:22px;color:#fff8}
+.look b{display:block;font-size:12.5px;padding:7px 8px 0}.look span{display:block;font-size:11px;color:var(--muted);padding:1px 8px 8px}
+.btn{border:1px solid var(--border);background:var(--field);color:var(--text);border-radius:10px;padding:10px 14px;cursor:pointer;font:inherit}
+.btn:hover{border-color:var(--muted)}.primary{background:var(--accent);color:#1a1206;border-color:var(--accent);font-weight:800;font-size:15px;padding:12px 20px}
+.primary:hover{background:var(--accent2)}
+.renderbar{position:sticky;bottom:12px;margin-top:14px;background:#1b1b24f2;border:1px solid var(--border);border-radius:16px;padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;box-shadow:0 12px 40px #0009}
+.renderbar .grow{flex:1;min-width:220px}
+.bar{height:8px;background:var(--field);border-radius:99px;overflow:hidden;border:1px solid var(--border);margin-top:8px}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
+.hidden{display:none!important}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}
+details{margin-top:10px}summary{cursor:pointer;color:var(--muted)}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:6px 10px;font-size:12.5px}
+/* B wizard */
+.steps{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.step{flex:1;min-width:130px;padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--panel);color:var(--muted)}
+.step.on{border-color:var(--accent);color:var(--text)}.step b{color:var(--accent)}
+.b-grid{display:grid;grid-template-columns:1.5fr 1fr;gap:14px}@media(max-width:900px){.b-grid{grid-template-columns:1fr}}
+.biglook{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+/* C workbench */
+.c-grid{display:grid;grid-template-columns:250px 1fr 300px;gap:12px;align-items:start}
+@media(max-width:1050px){.c-grid{grid-template-columns:1fr}}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:7px 6px;border-bottom:1px solid var(--border);text-align:left}tr.on td{background:#eaa23c22;color:#ffd9a0}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:12px}.tabs button{border:0;background:none;color:var(--muted);padding:8px 10px;cursor:pointer;font:inherit}.tabs button.on{color:var(--accent);border-bottom:2px solid var(--accent);font-weight:700}
+.log{background:#0b0b0f;border:1px solid var(--border);border-radius:10px;padding:10px;font-family:Consolas,monospace;font-size:11.5px;color:var(--muted);height:110px;overflow:auto;white-space:pre-wrap}
+.switch{position:relative;width:44px;height:24px;flex:none}.switch input{opacity:0;width:100%;height:100%;position:absolute;cursor:pointer;margin:0}
+.switch i{position:absolute;inset:0;background:var(--field);border:1px solid var(--border);border-radius:99px;pointer-events:none}
+.switch i:after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:var(--muted);top:2px;left:2px;transition:.2s}
+.switch input:checked+i{background:var(--accent)}.switch input:checked+i:after{left:22px;background:#1a1206}
+.rec{outline:2px solid var(--accent)}
+label.lbl{display:block;font-size:12px;color:var(--muted);margin:12px 0 5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+</style></head><body>
+<header class="top"><b>◉ ASCII Reel Studio</b><span class="muted">GUI redesign mockups — nothing in the app has changed yet</span>
+<span style="margin-left:auto" class="row">
+<button class="pill on" data-c="a" onclick="show('a',this)">A · One-page studio ★ recommended</button>
+<button class="pill" data-c="b" onclick="show('b',this)">B · Guided wizard</button>
+<button class="pill" data-c="c" onclick="show('c',this)">C · Pro workbench</button></span></header>
+<div class="wrap">
+<div class="note"><b>How to use:</b> click through A — pick a look, drag the glow slider, hit <b>Render reel</b> to see progress + done state. B and C are layout sketches. Every control here maps to an existing engine flag (see notes under each concept); no engine changes needed for A or C.</div>
+
+<!-- ============ A ============ -->
+<section id="c-a" class="concept on"><h2>A — One-page studio <span class="muted small">(preview-first, progressive disclosure)</span></h2>
+<p class="muted">One screen, left→right = the job: <b>photo → look → preview → render</b>. Advanced controls exist but stay hidden until <b>Advanced</b> is on. Log is a collapsed drawer, not permanent furniture.</p>
+<div class="card row between" style="margin-bottom:12px"><span><b id="projName">kali-portrait</b> <span class="muted small" id="outName">→ out/kali-yantra_20261211-120000.mp4 · 1080×1920 · 30fps</span></span>
+<span class="row"><label class="row small muted"><span class="switch"><input type="checkbox" id="adv" onchange="document.getElementById('advanced').classList.toggle('hidden',!this.checked)"><i></i></span> Advanced</label>
+<button class="btn" onclick="alert('Mockup: batch queue panel (same as today, inline not modal)')">▤ Batch queue <span class="muted">(3)</span></button>
+<button class="btn" onclick="alert('Mockup: settings (ffmpeg, models, output folder)')">⚙</button></span></div>
+<div class="a-grid">
+ <div class="card"><h3>1 · Photo</h3>
+  <div class="drop" onclick="document.getElementById('file').click()"><div class="thumb">🖼️</div><b>Drop photo here</b><br><span class="muted small">or click to browse · PNG/JPG</span></div>
+  <input type="file" id="file" hidden accept="image/*" onchange="photoPicked(this)">
+  <div id="photoMeta" class="small muted" style="margin-top:8px">No photo yet — the preview fills in here first.</div>
+  <label class="lbl">Background</label>
+  <div class="seg" id="bgSeg"><button class="on" onclick="seg(this)">✂ Auto cut<small style="display:block;font-size:10px">busy photos</small></button><button onclick="seg(this)">⬛ Black key<small style="display:block;font-size:10px">black background</small></button></div>
+  <div class="small muted" id="bgHint" style="margin-top:6px">💡 Suggested: we detected a plain dark background — Auto cut still works.</div>
+  <label class="lbl">2 · Style</label>
+  <div class="seg" id="styleSeg"><button class="on" onclick="seg(this);stylePicked('Glyph loop')">Glyph loop<small style="display:block;font-size:10px">seamless</small></button><button onclick="seg(this);stylePicked('Line reveal')">Line reveal<small style="display:block;font-size:10px">one-shot draw</small></button></div>
+  <div class="small muted" id="styleHint" style="margin-top:6px">Loops forever for Reels. Line reveal draws once, then holds.</div>
+  <label class="lbl">Length</label><div class="chips" id="lenChips">
+   <button class="chip" onclick="chip(this);setLen(6)">6s</button><button class="chip" onclick="chip(this);setLen(7)">7s</button>
+   <button class="chip on" onclick="chip(this);setLen(10)">10s loop</button><button class="chip" onclick="chip(this);setLen(12)">12s</button>
+   <input type="number" id="len" value="10" min="1" max="60" style="width:64px" onchange="setLen(+this.value)"><span class="muted small">s</span></div>
+  <details><summary>Text on the reel (optional)</summary>
+   <label class="lbl">Title</label><input type="text" placeholder="e.g. KALI" oninput="cap(this.value)">
+   <label class="lbl">Mantra</label><input type="text" placeholder="e.g. काली">
+   <label class="lbl">Caption (saved as .txt beside video)</label><input type="text" placeholder="for Instagram copy-paste"></details>
+  <div id="advanced" class="hidden">
+   <label class="lbl">Glyph FX</label><div class="seg"><button class="on" onclick="seg(this)">Braille 7×12</button><button onclick="seg(this)">Ramp (ASCII)</button></div>
+   <label class="row small" style="margin-top:10px"><span class="switch"><input type="checkbox" id="depthOn" onchange="document.getElementById('depthUI').classList.toggle('hidden',!this.checked)"><i></i></span> Depth (3D focus blur)</label>
+   <div id="depthUI" class="hidden"><label class="lbl">Strength <span id="dStrV" class="muted">0.25</span></label><input type="range" min="0" max="1" step="0.05" value="0.25" oninput="dStrV.textContent=this.value">
+   <label class="lbl">Focus point <span class="muted">0 = left · 1 = right</span></label><input type="range" min="0" max="1" step="0.05" value="0.4">
+   <div class="small muted" style="margin-top:6px">Model: <span class="mono">models/depth_anything_v2_small.onnx ✓ found</span></div></div>
+   <label class="lbl">Reveal intro (glyph)</label><input type="number" value="0" min="0" max="10" step="0.5"> <span class="small muted">seconds, 0 = off</span>
+  </div>
+ </div>
+ <div class="card"><div class="row between"><h3 style="margin:0">Preview</h3>
+  <span class="chips"><button class="chip on" onclick="chip(this)">Photo</button><button class="chip" onclick="chip(this);flashStill()">Still</button><button class="chip" onclick="chip(this);flashStill()">Motion draft</button></span></div>
+  <div class="stage" id="stage"><div class="glyph" id="glyphArt">⠁⠂⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁
+⠂⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂
+⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂⠄
+⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂⠄⠈⠐
+⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂⠄⠈⠐⠠
+⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂⠄⠈⠐⠠⡀</div>
+  <span class="badge mono">1080×1920 · 30fps</span><span class="badge2" id="lookBadge">kali-yantra</span>
+  <div class="cap" id="stageCap">· KALI ·</div></div>
+  <div class="row between small muted" style="margin-top:8px"><span id="prevState">Showing your photo — pick a look, then <b>Still</b> renders a full-res PNG in ~2s.</span><span>⟨ ⟩ zoom · ⛶ fullscreen</span></div>
+ </div>
+ <div class="card"><h3>3 · Pick a look</h3>
+  <input type="text" placeholder="Search looks… (try “ash”)" oninput="filterLooks(this.value)">
+  <div class="chips" style="margin:10px 0" id="famChips"></div>
+  <div class="lookgrid" id="lookGrid"></div>
+  <div id="lookAdv" class="hidden" style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
+   <h3>Fine-tune look</h3>
+   <label class="lbl">Glow <span id="glowV" class="muted">0.6</span></label><input type="range" min="0" max="1" step="0.05" value="0.6" oninput="glowV.textContent=this.value;document.getElementById('glyphArt').style.textShadow='0 0 '+Math.round(this.value*30)+'px #eaa23c'">
+   <label class="lbl">Warmth</label><input type="range" min="-1" max="1" step="0.1" value="0.2">
+   <div class="row small muted" style="margin-top:8px"><span class="switch"><input type="checkbox" checked><i></i></span> Bloom &nbsp; <span class="switch"><input type="checkbox"><i></i></span> Vignette</div>
+   <div class="small muted mono" style="margin-top:8px" id="lookSummary">glow auto · warm · bloom on</div>
+  </div><button class="btn small" style="margin-top:12px" onclick="document.getElementById('lookAdv').classList.toggle('hidden')">Sliders…</button>
+ </div>
+</div>
+<div class="renderbar"><div class="grow"><span class="small muted" id="barHint">Writes <span class="mono" id="barOut">out/kali-yantra_…mp4</span> <span style="color:var(--ok)">✓ won't overwrite</span></span>
+ <div class="bar"><i id="prog"></i></div><div class="small muted" id="progTxt">Ready · full render ≈ 40–90s at 1080×1920</div></div>
+ <button class="btn" onclick="flashStill(true)">Save still</button><button class="btn" onclick="alert('Mockup: 6-frame proof MP4')">6-frame proof</button>
+ <button class="btn primary" id="renderBtn" onclick="runRender()">▶ Render reel</button>
+ <button class="btn hidden" id="cancelBtn" onclick="cancelRender()">■ Cancel</button></div>
+<details style="margin-top:10px"><summary>Details / log (collapsed by default)</summary><div class="log" id="log">ready. engines: ascii_reel.py · reveal_reel.py · ffmpeg libx264 ✓</div></details>
+<div class="note hidden" id="doneBox"><b style="color:var(--ok)">✓ Done</b> <span class="mono">out/kali-yantra_20261211-120000.mp4</span> · 18.4 MB · 1080×1920
+ <span class="row" style="margin-left:12px"><button class="btn small" onclick="alert('mockup: open file')">Open video</button><button class="btn small" onclick="alert('mockup: open folder')">Open folder</button><button class="btn small" onclick="alert('mockup: caption copied')">Copy caption</button><button class="btn small" onclick="document.getElementById('doneBox').classList.add('hidden')">Render another</button></span></div>
+<p class="muted small">Maps to today: presets/*.json (31) → look cards · <span class="mono">preset_lab.render_preset_still</span> → Still · <span class="mono">build_render_command()</span> → Render (unchanged) · title/mantra/caption = CLI flags the GUI never exposed (noted as new).</p>
+</section>
+
+<!-- ============ B ============ -->
+<section id="c-b" class="concept"><h2>B — Guided wizard <span class="muted small">(best for first-time / occasional use)</span></h2>
+<p class="muted">Four steps, one decision per screen, big Back/Continue. Safest for newcomers; slowest for daily batch work (presets must stay in the wizard or get a “skip to studio” exit).</p>
+<div class="steps"><div class="step on"><b>1</b> Photo<br><span class="small">drop + auto-cut check</span></div><div class="step"><b>2</b> Look<br><span class="small">big cards, tap to preview</span></div><div class="step"><b>3</b> Fine-tune<br><span class="small">only 3 sliders shown</span></div><div class="step"><b>4</b> Render<br><span class="small">still → proof → full</span></div></div>
+<div class="b-grid"><div class="card"><div class="drop"><div class="thumb">🖼️</div><b>Step 1 — drop your photo</b><br><span class="muted small">We’ll remove the background automatically.</span></div>
+ <div class="biglook" style="margin-top:14px" id="bLooks"></div>
+ <div class="row between" style="margin-top:16px"><button class="btn">← Back</button><span class="muted small">Step 2 of 4 · your progress is saved, you can close anytime</span><button class="btn primary" onclick="alert('Mockup only')">Continue →</button></div></div>
+ <div class="card rec"><h3>Sticky preview</h3><div class="stage" style="max-height:420px"><div class="glyph">⠁⠂⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁
+⠂⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂
+⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂⠄</div><span class="badge2">temple</span></div>
+ <p class="small muted">Preview never leaves the screen — unlike today’s modal Gallery dialog.</p></div></div>
+<p class="muted small">Verdict: friendliest first-run, but you (the artist, rendering daily) will outgrow it. Mitigation if chosen: “Open full studio” button after first render + remember last step.</p></section>
+
+<!-- ============ C ============ -->
+<section id="c-c" class="concept"><h2>C — Pro workbench <span class="muted small">(power user, batch-first)</span></h2>
+<p class="muted">Everything visible, tabbed inspector, queue table at the bottom. Fastest once learned; most intimidating day one. Closest to today’s structure — cheapest to build in Tkinter polish.</p>
+<div class="c-grid"><div class="card"><h3>Library / queue</h3>
+<input type="text" placeholder="Filter presets…"><table><tr><th>Preset</th><th>Family</th></tr>
+<tr class="on"><td>kali-yantra</td><td>devotional</td></tr><tr><td>temple</td><td>personal</td></tr><tr><td>riso-kali</td><td>print</td></tr><tr><td>vhs-darshan</td><td>signal</td></tr><tr><td>tarot-ink</td><td>frame</td></tr><tr><td>ash-close</td><td>motion</td></tr></table>
+<h3 style="margin-top:16px">Batch queue</h3><table><tr><th>#</th><th>Photo</th><th>Look</th><th>State</th></tr><tr><td>1</td><td>deity.jpg</td><td>kali-yantra</td><td style="color:var(--ok)">✓ done</td></tr><tr><td>2</td><td>temple.jpg</td><td>temple</td><td>rendering 62%</td></tr><tr><td>3</td><td>portrait.jpg</td><td>—</td><td>queued</td></tr></table></div>
+<div class="card"><div class="row between"><h3 style="margin:0">Preview · 9:16</h3><span class="chips"><button class="chip on">Still</button><button class="chip">Compare all</button></span></div>
+<div class="stage" style="max-height:520px"><div class="glyph">⠁⠂⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁
+⠂⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂
+⠄⠈⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂⠄
+⠐⠠⡀⢀⣀⣄⣌⠔⠐⠰⠸⠑⠈⠁⠂⠄⠈⠐</div><span class="badge2">kali-yantra</span></div>
+<div class="log" style="margin-top:12px">[frame 87/300] glyph pass… bloom… encode libx264</div></div>
+<div class="card"><div class="tabs"><button class="on">Look</button><button>Glyph FX</button><button>Output</button><button>Text</button></div>
+<label class="lbl">Length (s)</label><input type="number" value="10">
+<label class="lbl">Background</label><div class="seg"><button class="on">Auto cut</button><button>Black key</button></div>
+<label class="lbl">Style</label><div class="seg"><button class="on">Glyph loop</button><button>Line reveal</button></div>
+<label class="lbl">Glow</label><input type="range" value="60"><label class="lbl">Contrast</label><input type="range" value="40">
+<button class="btn primary" style="width:100%;margin-top:16px" onclick="alert('mockup')">▶ Render</button>
+<p class="small muted">All 31 presets + saved looks in one searchable list — no separate Gallery modal.</p></div></div>
+<p class="muted small">Verdict: keeps today’s density, fixes discoverability. Needs a Simple/Advanced split anyway, at which point A is nearly the same build.</p></section>
+
+<div class="note" style="margin-top:28px"><b>Stack question (separate from layout):</b> Tkinter polish can do A/C at the visuals level but not drag-drop, crisp hi-DPI thumbnails, or a live updating preview without extra libs (<span class="mono">tkinterdnd2</span>, hand-rolled canvas). PySide6 gives all of that natively in Python and keeps every engine file untouched (GUI calls the same CLIs). A local web UI (FastAPI + browser) gives the richest preview/gallery but adds server lifecycle + packaging. Recommendation in chat.</div>
+</div>
+<script>
+const LOOKS=[
+["kali-yantra","devotional","#7a1f12","ॐ"],["sindoor-night","devotional","#5a0f0f","◉"],["temple","personal","#8a4a16","⛩"],["engraving","personal","#3a3a3a","▨"],
+["riso-kali","print","#b3543a","▦"],["xerox","print","#666","▩"],["blueprint","print","#164a7a","▤"],["newsprint","print","#8a7a52","▥"],
+["vhs-darshan","signal","#2a4a8a","▞"],["phosphor","signal","#1f6a2a","▟"],["neon","personal","#6a2a7a","◇"],["tarot-ink","frame","#6a4a22","♆"],
+["film-strip","frame","#222","▥"],["aarti","motion","#9a5a12","♨"],["parikrama","motion","#7a6a2a","↻"],["ash-close","motion","#444","≈"],
+["shade-soft","glyph","#555","▒"],["block-poster","glyph","#111","█"],["led-matrix","signal","#123a3a","••"],["marigold-dawn","devotional","#a86a0a","❀"]];
+let fam="all";
+function renderLooks(){const g=document.getElementById('lookGrid');g.innerHTML=LOOKS.filter(l=>fam=="all"||l[1]==fam).forEach(l=>{})||"";
+ g.innerHTML=LOOKS.filter(l=>(fam=="all"||l[1]==fam)).map((l,i)=>`<button class="look${l[0]=='kali-yantra'?' on':''}" onclick="pickLook(this,'${l[0]}','${l[2]}')"><div class="art" style="background:${l[2]}">${l[3]}⠁⠂⠄</div><b>${l[0]}</b><span>${l[1]}</span></button>`).join('');
+ document.getElementById('bLooks').innerHTML=LOOKS.slice(0,6).map(l=>`<button class="look" onclick="pickLook(this,'${l[0]}','${l[2]}')"><div class="art" style="background:${l[2]}">${l[3]}</div><b>${l[0]}</b><span>${l[1]}</span></button>`).join('');}
+function families(){const f=["all",...new Set(LOOKS.map(l=>l[1]))];document.getElementById('famChips').innerHTML=f.map(x=>`<button class="chip${x=='all'?' on':''}" onclick="fam='${x}';families();renderLooks()">${x}</button>`).join('');}
+function pickLook(el,name,color){document.querySelectorAll('.look').forEach(x=>x.classList.remove('on'));document.querySelectorAll('.look').forEach(x=>{if(x.querySelector('b')?.textContent==name)x.classList.add('on')});
+ document.getElementById('lookBadge').textContent=name;document.getElementById('barOut').textContent='out/'+name+'_…mp4';
+ document.getElementById('stage').style.background=`radial-gradient(ellipse at 50% 32%,${color},#14100c 70%)`;
+ log(`look → ${name} (still preview refreshes)`)}
+function filterLooks(q){document.querySelectorAll('#lookGrid .look').forEach(c=>c.style.display=c.querySelector('b').textContent.includes(q.toLowerCase())?'':'none')}
+function seg(b){b.parentElement.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on')}
+function chip(b){b.parentElement.querySelectorAll('.chip').forEach(x=>x.classList.remove('on'));b.classList.add('on')}
+function stylePicked(s){document.getElementById('styleHint').textContent=s=='Glyph loop'?'Loops forever for Reels. Line reveal draws once, then holds.':'One-shot: the line draws your photo, then the end card holds.';log('style → '+(s=='Glyph loop'?'glyph':'line'))}
+function setLen(v){document.getElementById('len').value=v;document.getElementById('progTxt').textContent=`Ready · ${v}s render`}
+function cap(v){document.getElementById('stageCap').textContent=v?'· '+v.toUpperCase()+' ·':'· KALI ·'}
+function photoPicked(i){if(i.files[0]){document.getElementById('photoMeta').textContent='📎 '+i.files[0].name+' · drag-drop works in the real build';document.querySelector('#c-a .thumb').textContent='🖼️ ✓';log('photo → '+i.files[0].name)}}
+function log(t){const l=document.getElementById('log');l.textContent+=`\n${t}`;l.scrollTop=l.scrollHeight}
+let timer=null;
+function runRender(){const p=document.getElementById('prog'),t=document.getElementById('progTxt'),r=document.getElementById('renderBtn'),c=document.getElementById('cancelBtn');
+ r.classList.add('hidden');c.classList.remove('hidden');let n=0;log('▶ render started (mock, 3s)');
+ timer=setInterval(()=>{n+=4;p.style.width=n+'%';t.textContent=`Rendering… ${n}% · frame ${Math.round(n*3)}/300 · ~${Math.max(0,3-n/33).toFixed(0)}s left`;
+  if(n>=100){clearInterval(timer);c.classList.add('hidden');r.classList.remove('hidden');t.textContent='Done ✓';document.getElementById('doneBox').classList.remove('hidden');log('✓ finished — mockup only, no file written')}},120)}
+function cancelRender(){clearInterval(timer);document.getElementById('cancelBtn').classList.add('hidden');document.getElementById('renderBtn').classList.remove('hidden');
+ document.getElementById('progTxt').textContent='Cancelled — partial file cleaned up (same guarantee as today)';log('■ cancelled')}
+function flashStill(full){const s=document.getElementById('prevState');const old=s.innerHTML;s.innerHTML='⏳ Rendering still…';log('still → preset_lab.render_preset_still (mock)');
+ setTimeout(()=>{s.innerHTML=old},900)}
+function show(id,btn){document.querySelectorAll('.concept').forEach(x=>x.classList.remove('on'));document.getElementById('c-'+id).classList.add('on');
+ document.querySelectorAll('.top .pill').forEach(x=>x.classList.remove('on'));btn.classList.add('on');window.scrollTo({top:0,behavior:'smooth'})}
+families();renderLooks();
+</script></body></html>

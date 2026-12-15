@@ -1,0 +1,195 @@
+"""Offscreen Qt tests for the PySide6 ASCII Reel Studio front-end."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image  # noqa: E402
+
+import ascii_gui as gui  # noqa: E402
+from studio_common import StudioError  # noqa: E402
+
+_APP = None
+_WINDOW = None
+
+
+def _window():
+    global _APP, _WINDOW
+    if _APP is None:
+        from PySide6.QtWidgets import QApplication
+        _APP = QApplication.instance() or QApplication([])
+        _APP.setStyleSheet(gui.STYLESHEET)
+    if _WINDOW is None:
+        _WINDOW = gui.App()
+        _WINDOW.show()
+    return _WINDOW
+
+
+def _make_photo(root: Path, name="photo.jpg", size=(240, 320)):
+    path = root / name
+    Image.new("RGB", size, (18, 12, 8)).save(path)
+    return path
+
+
+class QtWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.win = _window()
+
+    def test_window_constructs_with_controls_and_preset_cards(self):
+        win = self.win
+        self.assertEqual(win.windowTitle(), "ASCII Reel Studio")
+        self.assertEqual(win._style(), "glyph")
+        self.assertTrue(win.render_btn.isEnabled())
+        self.assertFalse(win.advanced_panel.isVisible())
+        self.assertGreater(len(win._card_buttons), 20)
+        names = {getattr(b, "_preset_name", "") for b in win._card_buttons}
+        self.assertIn("default", names)
+        self.assertIn("kali-yantra", names)
+
+    def test_family_filter_narrows_cards(self):
+        win = self.win
+        win._set_family("print")
+        names = {getattr(b, "_preset_name", "") for b in win._card_buttons}
+        self.assertIn("riso-kali", names)
+        self.assertNotIn("kali-yantra", names)
+        win._set_family("all")
+
+    def test_photo_analysis_reuse_and_clear(self):
+        win = self.win
+        with tempfile.TemporaryDirectory() as temp:
+            photo = _make_photo(Path(temp))
+            with mock.patch.object(gui, "analyze_source_image",
+                                   wraps=gui.analyze_source_image) as decode:
+                self.assertTrue(win._analyze(str(photo)))
+                self.assertIsNotNone(win.photo_pixmap)
+                self.assertIn("240 × 320", win.meta_label.text())
+                self.assertTrue(win._ensure_analysis(str(photo)))
+                self.assertEqual(decode.call_count, 1)
+            win._clear_analysis()
+            self.assertIsNone(win.photo_pixmap)
+            self.assertEqual(win.meta_label.text(), "")
+
+    def test_fx_values_validate_depth_model(self):
+        win = self.win
+        win.depth_check.setChecked(True)
+        win.depth_model_edit.setText("C:/does/not/exist.onnx")
+        with self.assertRaisesRegex(StudioError, "Depth model not found"):
+            win._fx_values()
+        win.depth_check.setChecked(False)
+        values = win._fx_values()
+        self.assertEqual(values["depth"], "off")
+        self.assertEqual(values["mode"], "braille")
+
+    def test_overlay_command_flags(self):
+        win = self.win
+        win.title_edit.setText("KALI")
+        win.caption_edit.setText("jai mata di")
+        win.guides_check.setChecked(True)
+        overlay = win._overlay()
+        self.assertEqual(overlay["title"], "KALI")
+        self.assertTrue(overlay["guides"])
+        cmd = gui.build_render_command(
+            "photo.jpg", "out/reel.mp4", style="glyph", seconds=6, **overlay)
+        self.assertIn("--title", cmd)
+        self.assertIn("--caption", cmd)
+        self.assertIn("--guides", cmd)
+        win.title_edit.clear()
+        win.caption_edit.clear()
+        win.guides_check.setChecked(False)
+
+    def test_out_hint_does_not_write_files(self):
+        win = self.win
+        with tempfile.TemporaryDirectory() as temp:
+            photo = _make_photo(Path(temp))
+            win.image_edit.setText(str(photo))
+            win.out_edit.setText(temp)
+            win._update_out_hint()
+            self.assertIn("photo_ascii.mp4", win.out_hint.text())
+            self.assertEqual(list(Path(temp).glob("*.mp4")), [])
+
+    def test_log_pending_cap_and_flush(self):
+        win = self.win
+        win._clear_log()
+        for i in range(gui.LOG_MAX_PENDING + 50):
+            win.log_line(f"line {i}")
+        self.assertEqual(len(win._log_pending), gui.LOG_MAX_PENDING)
+        win._flush_log()
+        self.assertIn("line 49", win.log_widget.toPlainText())
+        win._clear_log()
+        self.assertEqual(win.log_widget.toPlainText(), "")
+
+    def test_poll_processes_bounded_batch_and_frame_progress(self):
+        win = self.win
+        win.cancel_event = None
+        for _ in range(gui.POLL_BATCH + 100):
+            win.q.put(("line", "frame 5/100"))
+        win._poll()
+        self.assertEqual(win.p, 5)
+        self.assertEqual(win.total, 100)
+        # remaining lines still queued for the next tick
+        self.assertGreater(win.q.qsize(), 0)
+        while not win.q.empty():
+            win.q.get_nowait()
+        win._poll_still()
+
+    def _arm_finish(self, win, output: Path):
+        win.running = True
+        win.output_path = output
+        win.cancel_event = threading.Event()
+        win._job_kind = "render"
+        win.total = 10
+
+    def test_finish_success_shows_done_bar(self):
+        win = self.win
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "reel.mp4"
+            out.write_bytes(b"x")
+            self._arm_finish(win, out)
+            win._finish({"code": 0, "cancelled": False, "error": None,
+                         "output": str(out)})
+            self.assertFalse(win.running)
+            self.assertTrue(win.render_btn.isEnabled())
+            self.assertTrue(win.done_bar.isVisible())
+            self.assertIn("Done", win.status_label.text())
+
+    def test_finish_cancelled_never_succeeds(self):
+        win = self.win
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "reel.mp4"
+            out.write_bytes(b"x")
+            self._arm_finish(win, out)
+            win.cancel_event.set()
+            win._finish({"code": 0, "cancelled": False, "error": None,
+                         "output": str(out)})
+            self.assertFalse(win.running)
+            self.assertIn("Cancelled", win.status_label.text())
+
+    def test_cancel_is_idempotent(self):
+        win = self.win
+        win.running = True
+        win.cancel_event = threading.Event()
+        win.cancel_btn.setEnabled(True)
+        self.assertTrue(win._request_cancel())
+        self.assertFalse(win._request_cancel())
+        win.running = False
+        win.cancel_event = None
+
+    def test_start_render_without_photo_warns_and_does_not_run(self):
+        win = self.win
+        win.image_edit.clear()
+        win.running = False
+        with mock.patch.object(gui.QMessageBox, "warning") as warn:
+            win.start_render()
+        warn.assert_called_once()
+        self.assertFalse(win.running)
+
+
+if __name__ == "__main__":
+    unittest.main()

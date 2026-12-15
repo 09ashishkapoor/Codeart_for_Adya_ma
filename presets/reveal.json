@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "style": "reveal",
+  "name": "reveal",
+  "description": "Current line-reveal defaults: 7 s one-shot arc, auto cutout, no quote.",
+  "settings": {
+    "seconds": 7,
+    "seed": 7,
+    "margin": 0.12,
+    "safe_area": true,
+    "bg": "auto",
+    "crf": 18,
+    "levels": 5,
+    "focus": [0.5, 0.4],
+    "quote": ""
+  }
+}

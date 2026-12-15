@@ -1,0 +1,12 @@
+# Optional background removal. The first --bg auto render downloads the
+# default u2net model and therefore needs network access. See STUDIO.md.
+rembg>=2.0.50
+
+# Optional audio beat analysis for glyph `--audio FILE` (needs --reveal).
+# Large dependency; omit it if you use a fixed --bpm.
+librosa>=0.10
+
+# Optional depth parallax for glyph `--depth on`. Provide your own
+# Depth Anything / MiDaS ONNX file with --depth-model or
+# ASCII_STUDIO_DEPTH_MODEL. The studio never downloads a model.
+onnxruntime>=1.16

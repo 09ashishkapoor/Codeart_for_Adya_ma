@@ -1,0 +1,4 @@
+-r ../../requirements.txt
+rembg>=2.0.50
+onnxruntime>=1.16
+pyinstaller>=6.0

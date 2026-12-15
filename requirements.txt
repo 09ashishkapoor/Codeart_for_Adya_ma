@@ -1,0 +1,5 @@
+# Python 3.10+ is required. See STUDIO.md for setup and external tools.
+numpy>=1.23
+Pillow>=10.1.0
+opencv-python-headless>=4.5.4
+PySide6>=6.5
