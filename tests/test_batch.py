@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -246,6 +247,340 @@ class BatchFileRemovalTests(BatchTestCase):
         self.assertEqual(records[0]["exit_code"], 3)
         self.assertEqual(records[1]["status"], "ok")
         self.assertTrue(good_output.is_file())
+
+
+class BatchCpuCapGuardTests(BatchTestCase):
+    def test_non_windows_platform_skips_job_setup(self):
+        class FakeProc:
+            pid = 12345
+
+        for platform in ("linux", "darwin"):
+            with mock.patch.object(
+                batch, "_create_capped_job",
+                side_effect=AssertionError("job setup must be skipped"),
+            ):
+                self.assertEqual(
+                    batch._apply_batch_cpu_cap(FakeProc(), platform=platform),
+                    (None, None),
+                )
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows job objects only")
+class BatchCpuCapWindowsTests(BatchTestCase):
+    def _api(self):
+        return batch._win32_job_api()
+
+    def _close_handle_result(self, handle):
+        api = self._api()
+        ctypes = api["ctypes"]
+        ctypes.set_last_error(0)
+        closed = api["kernel32"].CloseHandle(handle)
+        return bool(closed), ctypes.get_last_error()
+
+    def _is_process_in_job(self, job, pid):
+        from ctypes import wintypes
+
+        api = self._api()
+        ctypes = api["ctypes"]
+        kernel32 = api["kernel32"]
+        kernel32.IsProcessInJob.argtypes = [
+            wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL),
+        ]
+        kernel32.IsProcessInJob.restype = wintypes.BOOL
+        process = kernel32.OpenProcess(0x1000, False, pid)
+        self.assertTrue(process, f"OpenProcess failed for pid {pid}")
+        try:
+            result = wintypes.BOOL(0)
+            ok = kernel32.IsProcessInJob(process, job, ctypes.byref(result))
+            self.assertTrue(ok, "IsProcessInJob failed")
+            return bool(result.value)
+        finally:
+            kernel32.CloseHandle(process)
+
+    def _handle_is_valid(self, handle):
+        from ctypes import wintypes
+
+        api = self._api()
+        ctypes = api["ctypes"]
+        kernel32 = api["kernel32"]
+        kernel32.GetHandleInformation.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetHandleInformation.restype = wintypes.BOOL
+        flags = wintypes.DWORD(0)
+        return bool(kernel32.GetHandleInformation(handle, ctypes.byref(flags)))
+
+    def test_create_capped_job_sets_enable_and_hard_cap_with_30_percent(self):
+        self.assertEqual(batch.BATCH_CPU_LIMIT_PERCENT, 30)
+        job = batch._create_capped_job()
+        try:
+            flags, rate = batch._query_cpu_cap(job)
+        finally:
+            batch._close_cpu_cap_job(job)
+        self.assertEqual(flags, 0x1 | 0x4)
+        self.assertEqual(rate, 3000)
+        closed, error = self._close_handle_result(job)
+        self.assertFalse(closed)
+        self.assertEqual(error, 6)  # ERROR_INVALID_HANDLE: handle was released
+
+    def test_batch_assigns_child_and_grandchild_and_closes_job(self):
+        output = self.out / "probe.mp4"
+        pids_file = self.root / "pids.json"
+        release_file = self.root / "release"
+        child_code = (
+            "import json, os, subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            "grand = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            f"pids_path = Path({str(pids_file)!r})\n"
+            f"pids_tmp = Path({str(pids_file) + '.tmp'!r})\n"
+            "pids_tmp.write_text(json.dumps("
+            "{'child': os.getpid(), 'grandchild': grand.pid}), encoding='utf-8')\n"
+            "os.replace(pids_tmp, pids_path)\n"
+            f"release = Path({str(release_file)!r})\n"
+            "deadline = time.monotonic() + 20\n"
+            "while not release.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)\n"
+            "grand.kill(); grand.wait()\n"
+            f"out = Path({str(output)!r}); out.parent.mkdir(parents=True, exist_ok=True); "
+            "out.write_bytes(b'mp4')\n"
+        )
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=(PYTHON, "-c", child_code), style="glyph", seconds=1.0,
+        )
+
+        jobs, closed, closed_valid_after = [], [], []
+        original_apply = batch._apply_batch_cpu_cap
+        original_close = batch._close_cpu_cap_job
+
+        def apply_spy(proc, **kwargs):
+            job, warning = original_apply(proc, **kwargs)
+            jobs.append(job)
+            return job, warning
+
+        def close_spy(handle):
+            if handle:
+                self.assertTrue(self._handle_is_valid(handle))
+                closed.append(handle)
+            original_close(handle)
+            if handle:
+                closed_valid_after.append(self._handle_is_valid(handle))
+
+        records = []
+        errors = []
+        with mock.patch.object(batch, "_apply_batch_cpu_cap", side_effect=apply_spy), \
+                mock.patch.object(batch, "_close_cpu_cap_job", side_effect=close_spy):
+            def run():
+                try:
+                    records.extend(batch.run_batch([item], manifest_dir=self.out))
+                except Exception as exc:  # pragma: no cover - surfaced below
+                    errors.append(exc)
+
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not (jobs and pids_file.exists()):
+                time.sleep(0.02)
+            self.assertEqual(errors, [])
+            self.assertTrue(jobs and jobs[0], "capped job was not created")
+            self.assertTrue(pids_file.exists(), "child did not report pids")
+            pids = json.loads(pids_file.read_text(encoding="utf-8"))
+
+            job = jobs[0]
+            flags, rate = batch._query_cpu_cap(job)
+            self.assertEqual(flags, 0x1 | 0x4)
+            self.assertEqual(rate, 3000)
+            self.assertTrue(self._is_process_in_job(job, pids["child"]))
+            self.assertTrue(self._is_process_in_job(job, pids["grandchild"]))
+            release_file.write_text("go", encoding="utf-8")
+            worker.join(timeout=20)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual([record["status"] for record in records], ["ok"])
+        self.assertTrue(output.is_file())
+        self.assertEqual(closed, jobs)
+        self.assertEqual(closed_valid_after, [False])
+
+    def test_create_failure_warns_in_log_tail_manifest_and_keeps_rendering(self):
+        output = self.out / "warn.mp4"
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=writer_command(output), style="glyph", seconds=1.0,
+        )
+        with mock.patch.object(
+            batch, "_create_capped_job", side_effect=OSError("job objects unavailable"),
+        ):
+            records = batch.run_batch([item], manifest_dir=self.out)
+
+        self.assertEqual(records[0]["status"], "ok")
+        self.assertTrue(output.is_file())
+        warnings = [line for line in records[0]["log_tail"]
+                    if line.startswith(batch.CPU_CAP_WARNING_PREFIX)]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("30%", warnings[0])
+        self.assertIn("job objects unavailable", warnings[0])
+        self.assertIn(warnings[0], self.manifest()["items"][0]["log_tail"])
+        self.assertIn(warnings[0], self.csv_rows()[0]["log_tail"])
+
+    def test_cancel_path_closes_job_handle(self):
+        output = self.out / "sleeper.mp4"
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=(PYTHON, "-c", "import time; time.sleep(60)"),
+            style="glyph", seconds=1.0,
+        )
+        jobs, closed, closed_valid_after = [], [], []
+        original_apply = batch._apply_batch_cpu_cap
+        original_close = batch._close_cpu_cap_job
+
+        def apply_spy(proc, **kwargs):
+            job, warning = original_apply(proc, **kwargs)
+            jobs.append(job)
+            return job, warning
+
+        def close_spy(handle):
+            if handle:
+                self.assertTrue(self._handle_is_valid(handle))
+                closed.append(handle)
+            original_close(handle)
+            if handle:
+                closed_valid_after.append(self._handle_is_valid(handle))
+
+        event = threading.Event()
+        timer = threading.Timer(0.3, event.set)
+        timer.start()
+        try:
+            with mock.patch.object(
+                batch, "_apply_batch_cpu_cap", side_effect=apply_spy,
+            ), mock.patch.object(
+                batch, "_close_cpu_cap_job", side_effect=close_spy,
+            ):
+                records = batch.run_batch(
+                    [item], manifest_dir=self.out, cancel_event=event,
+                )
+        finally:
+            timer.cancel()
+
+        self.assertEqual([record["status"] for record in records], ["cancelled"])
+        self.assertEqual(len(jobs), 1)
+        self.assertTrue(jobs[0])
+        self.assertEqual(closed, jobs)
+        self.assertEqual(closed_valid_after, [False])
+        self.assertGreaterEqual(records[0]["elapsed_seconds"], 0.0)
+        self.assertFalse(output.exists())
+
+    def test_warning_survives_renderer_output_at_log_tail_limit(self):
+        output = self.out / "noisy.mp4"
+        line_count = batch.LOG_TAIL_LINES + 5
+        code = (
+            "from pathlib import Path\n"
+            f"for i in range({line_count}):\n"
+            "    print(f'noise {i}')\n"
+            f"p = Path({str(output)!r})\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_bytes(b'mp4')\n"
+        )
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=(PYTHON, "-c", code), style="glyph", seconds=1.0,
+        )
+        with mock.patch.object(
+            batch, "_create_capped_job", side_effect=OSError("cap unavailable"),
+        ):
+            records = batch.run_batch([item], manifest_dir=self.out)
+
+        record = records[0]
+        self.assertEqual(record["status"], "ok")
+        self.assertTrue(output.is_file())
+        warnings = [line for line in record["log_tail"]
+                    if line.startswith(batch.CPU_CAP_WARNING_PREFIX)]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("cap unavailable", warnings[0])
+        self.assertEqual(record["log_tail"][-1], warnings[0])
+        self.assertLessEqual(len(record["log_tail"]), batch.LOG_TAIL_LINES)
+        self.assertIn("noise 6", " | ".join(record["log_tail"]))
+
+    def test_failure_with_warning_keeps_bound_and_both_lines(self):
+        output = self.out / "missing_output.mp4"
+        line_count = batch.LOG_TAIL_LINES + 5
+        code = (
+            f"for i in range({line_count}):\n"
+            "    print(f'noise {i}')\n"
+        )
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=(PYTHON, "-c", code), style="glyph", seconds=1.0,
+        )
+        with mock.patch.object(
+            batch, "_create_capped_job", side_effect=OSError("cap unavailable"),
+        ):
+            records = batch.run_batch([item], manifest_dir=self.out)
+
+        record = records[0]
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["exit_code"], 0)
+        self.assertLessEqual(len(record["log_tail"]), batch.LOG_TAIL_LINES)
+        joined = " | ".join(record["log_tail"])
+        self.assertIn(f"renderer finished without creating {output.name}", joined)
+        self.assertIn(f"{batch.CPU_CAP_WARNING_PREFIX} 30% was not applied", joined)
+        self.assertIn("cap unavailable", joined)
+        self.assertNotIn("noise 0", joined)
+        self.assertIn(f"noise {line_count - 1}", joined)
+
+    def test_popen_failure_logs_single_error_and_skips_job_setup(self):
+        output = self.out / "never.mp4"
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=(str(self.root / "no-such-renderer.exe"),),
+            style="glyph", seconds=1.0,
+        )
+        with mock.patch.object(batch, "_apply_batch_cpu_cap") as apply_cap:
+            records = batch.run_batch([item], manifest_dir=self.out)
+
+        record = records[0]
+        self.assertEqual(record["status"], "failed")
+        self.assertIsNone(record["exit_code"])
+        apply_cap.assert_not_called()
+        self.assertEqual(len(record["log_tail"]), 1)
+        self.assertTrue(
+            record["log_tail"][0].startswith("could not start renderer: "),
+            record["log_tail"],
+        )
+        self.assertLessEqual(len(record["log_tail"]), batch.LOG_TAIL_LINES)
+        self.assertFalse(output.exists())
+
+    def test_assign_failure_warns_and_closes_created_job(self):
+        output = self.out / "assign.mp4"
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=writer_command(output), style="glyph", seconds=1.0,
+        )
+        closed, closed_valid_after = [], []
+        original_close = batch._close_cpu_cap_job
+
+        def close_spy(handle):
+            if handle:
+                self.assertTrue(self._handle_is_valid(handle))
+                closed.append(handle)
+            original_close(handle)
+            if handle:
+                closed_valid_after.append(self._handle_is_valid(handle))
+
+        with mock.patch.object(
+            batch, "_assign_process_to_job",
+            side_effect=PermissionError("access denied"),
+        ), mock.patch.object(batch, "_close_cpu_cap_job", side_effect=close_spy):
+            records = batch.run_batch([item], manifest_dir=self.out)
+
+        self.assertEqual(records[0]["status"], "ok")
+        self.assertTrue(output.is_file())
+        self.assertTrue(any(
+            line.startswith(batch.CPU_CAP_WARNING_PREFIX) and "access denied" in line
+            for line in records[0]["log_tail"]
+        ))
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed_valid_after, [False])
 
 
 if __name__ == "__main__":

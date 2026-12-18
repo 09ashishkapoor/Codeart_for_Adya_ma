@@ -191,5 +191,33 @@ class QtWindowTests(unittest.TestCase):
         self.assertFalse(win.running)
 
 
+class BatchDialogLogTests(unittest.TestCase):
+    def test_finish_shows_batch_cpu_cap_warning_in_log(self):
+        import batch
+
+        _window()  # ensures a QApplication exists
+        dialog = gui.BatchDialog(
+            None, images=[], outdir="out", style="glyph", seconds=1.0,
+            bg="key", preset="default",
+        )
+        try:
+            warning = (
+                f"{batch.CPU_CAP_WARNING_PREFIX} 30% was not applied: "
+                "could not create job object: boom"
+            )
+            dialog._queue.put(("finish", 0, {
+                "index": 0, "image": "a.jpg", "status": "ok",
+                "log_tail": ["renderer noise", warning],
+            }))
+            dialog._poll()
+            log = dialog.log.toPlainText()
+            self.assertIn("[1] a.jpg -> ok", log)
+            self.assertIn(warning, log)
+            self.assertNotIn("renderer noise", log)
+        finally:
+            dialog._timer.stop()
+            dialog.close()
+
+
 if __name__ == "__main__":
     unittest.main()

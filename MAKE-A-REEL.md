@@ -37,7 +37,12 @@ One page for future you. Full flag reference: [STUDIO.md](STUDIO.md).
    ~30 MB. The encoder verifies all of these before the file is published.
 9. **Batch the library.** In the GUI use **Batch queue…** (add images/folder,
    reorder, preset, start). Or drive `batch.run_batch` directly. Every batch
-   writes `manifest.json` and `manifest.csv` next to the outputs.
+   writes `manifest.json` and `manifest.csv` next to the outputs. Batch mode
+   caps the renderer plus its ffmpeg child at 30% of total machine CPU via a
+   Windows Job Object from just after the renderer process is spawned (the
+   small startup window before assignment is accepted); if the cap cannot be
+   applied, the item still renders and a `warning: batch CPU cap ...` line is
+   recorded in its manifest log and the batch dialog log.
 10. **Reproduce later.** Keep the source photo and `<stem>.json` together. The
     sidecar records the resolved look, preset hash, seed, depth/texture/beat
     settings, overlays, dependency versions, and the files' hashes.

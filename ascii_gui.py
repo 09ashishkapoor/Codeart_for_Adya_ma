@@ -402,6 +402,10 @@ class BatchDialog(QDialog):
                     record = msg[2]
                     self.log.appendPlainText(
                         f"[{record['index'] + 1}] {record['image']} -> {record['status']}")
+                    import batch as batch_module
+                    for line in record.get("log_tail", ()):
+                        if line.startswith(batch_module.CPU_CAP_WARNING_PREFIX):
+                            self.log.appendPlainText(f"    {line}")
                 elif kind == "done":
                     self._running = False
                     self.start_btn.setEnabled(True)
