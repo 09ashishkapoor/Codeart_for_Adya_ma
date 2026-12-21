@@ -2,39 +2,51 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 set "ROOT=%~dp0"
-set "PYTHON_CMD="
+set "PYTHON_EXE="
 
-rem Prefer a working Python on PATH so an activated virtual environment wins.
-rem Fall back to the Windows Python launcher when python is absent or too old.
-where python >nul 2>&1
-if not errorlevel 1 (
-    python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
-    if not errorlevel 1 set "PYTHON_CMD=python"
+rem Prefer the project virtual environment when present, then a working Python
+rem on PATH (so an activated virtual environment wins), then the Windows Python
+rem launcher. Every candidate must be Python 3.10+.
+for %%P in ("%ROOT%.venv\Scripts\python.exe" "%ROOT%venv\Scripts\python.exe") do (
+    if not defined PYTHON_EXE if exist "%%~P" (
+        "%%~P" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+        if not errorlevel 1 set "PYTHON_EXE=%%~P"
+    )
 )
-if not defined PYTHON_CMD (
+if not defined PYTHON_EXE (
+    for /f "delims=" %%P in ('where python 2^>nul') do (
+        if not defined PYTHON_EXE (
+            "%%~P" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+            if not errorlevel 1 set "PYTHON_EXE=%%~P"
+        )
+    )
+)
+if not defined PYTHON_EXE (
     where py >nul 2>&1
-    if not errorlevel 1 set "PYTHON_CMD=py -3"
+    if not errorlevel 1 (
+        for /f "delims=" %%P in ('py -3 -c "import sys; print(sys.executable if sys.version_info >= (3, 10) else '')" 2^>nul') do set "PYTHON_EXE=%%P"
+    )
 )
 
-if not defined PYTHON_CMD goto :no_python
+if not defined PYTHON_EXE goto :no_python
 if not exist "%ROOT%ascii_gui.py" goto :missing_gui
 if not exist "%ROOT%studio_common.py" goto :missing_studio_common
 
 echo ASCII Reel Studio - dependency preflight
 echo.
 
-%PYTHON_CMD% -c "import sys; print('Python %%d.%%d.%%d' %% sys.version_info[:3]); raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
+"%PYTHON_EXE%" -c "import sys; print('Python %%d.%%d.%%d' %% sys.version_info[:3]); raise SystemExit(0 if sys.version_info >= (3, 10) else 1)"
 if errorlevel 1 goto :old_python
 
-%PYTHON_CMD% -c "import numpy" >nul 2>&1
+"%PYTHON_EXE%" -c "import numpy" >nul 2>&1
 if errorlevel 1 goto :missing_numpy
-%PYTHON_CMD% -c "from PIL import Image" >nul 2>&1
+"%PYTHON_EXE%" -c "from PIL import Image" >nul 2>&1
 if errorlevel 1 goto :missing_pillow
-%PYTHON_CMD% -c "import cv2" >nul 2>&1
+"%PYTHON_EXE%" -c "import cv2" >nul 2>&1
 if errorlevel 1 goto :missing_opencv
-%PYTHON_CMD% -c "import PySide6" >nul 2>&1
+"%PYTHON_EXE%" -c "import PySide6" >nul 2>&1
 if errorlevel 1 goto :missing_pyside6
-%PYTHON_CMD% -c "import sys; sys.path.insert(0, sys.argv[1]); import studio_common" "%ROOT%." >nul 2>&1
+"%PYTHON_EXE%" -c "import sys; sys.path.insert(0, sys.argv[1]); import studio_common" "%ROOT%." >nul 2>&1
 if errorlevel 1 goto :missing_studio_common
 
 where ffmpeg >nul 2>&1
@@ -48,9 +60,6 @@ where ffprobe >nul 2>&1
 if errorlevel 1 goto :missing_ffprobe
 ffprobe -version >nul 2>&1
 if errorlevel 1 goto :broken_ffprobe
-
-for /f "delims=" %%I in ('%PYTHON_CMD% -c "import sys; print(sys.executable)"') do set "PYTHON_EXE=%%I"
-if not defined PYTHON_EXE goto :python_unusable
 
 rem Use only the pythonw sibling of the checked interpreter so the GUI runs
 rem in the same environment. If it is absent, use the checked console Python.
@@ -83,24 +92,24 @@ echo Update Python or activate a Python 3.10+ virtual environment, then retry.
 goto :fail
 
 :missing_numpy
-echo [ERROR] NumPy could not be imported with %PYTHON_CMD%.
+echo [ERROR] NumPy could not be imported with "%PYTHON_EXE%".
 goto :missing_python_package
 
 :missing_pillow
-echo [ERROR] Pillow could not be imported with %PYTHON_CMD%.
+echo [ERROR] Pillow could not be imported with "%PYTHON_EXE%".
 goto :missing_python_package
 
 :missing_opencv
-echo [ERROR] OpenCV ^(cv2^) could not be imported with %PYTHON_CMD%.
+echo [ERROR] OpenCV ^(cv2^) could not be imported with "%PYTHON_EXE%".
 goto :missing_python_package
 
 :missing_pyside6
-echo [ERROR] PySide6 could not be imported with %PYTHON_CMD%.
+echo [ERROR] PySide6 could not be imported with "%PYTHON_EXE%".
 goto :missing_python_package
 
 :missing_python_package
 echo Activate the Python 3.10+ environment you want to use, then run:
-echo   %PYTHON_CMD% -m pip install -r "%ROOT%requirements.txt"
+echo   "%PYTHON_EXE%" -m pip install -r "%ROOT%requirements.txt"
 goto :fail
 
 :missing_ffmpeg
