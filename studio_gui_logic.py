@@ -247,14 +247,16 @@ def build_render_command(image_path, output_path, *, style, seconds, bg="auto",
 
 def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
                      look_values=None, fx_values=None, reveal=0.0, preset=None,
-                     python_path=None):
+                     python_path=None, overlay=None, overwrite=False):
     """Validate a queue and return ordered ``batch.BatchItem`` records.
 
     Every image must already be a file; the first invalid entry raises
     StudioError.  Output names mirror the single-render GUI:
     ``<stem><style suffix>.mp4`` in ``outdir``.  Duplicate stems and existing
     outputs are numbered ``_002``, ``_003``, ... against one queue-wide
-    reserved set, so a batch never overwrites and no two items share a path.
+    reserved set, so no two items share a path.  Existing files are only
+    replaced when ``overwrite`` is true.  ``overlay`` holds the text/guide
+    keyword arguments of :func:`build_render_command`, applied to every item.
     """
 
     import batch as batch_module  # lazy: batch imports ascii_gui lazily too
@@ -266,6 +268,8 @@ def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
     outdir = validate_output_directory(outdir)
     preset_value = _preset_value(preset)
     seconds = float(seconds)
+    overlay = dict(overlay or {})
+    caption = bool(overlay.get("caption"))
 
     items = []
     reserved = set()
@@ -274,12 +278,22 @@ def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
         if not source.is_file():
             raise StudioError(f"image not found: {source}")
         base = (outdir / (source.stem + suffix + ".mp4")).resolve()
-        output = unique_output_path(base, scheme="sequence", reserved=reserved)
-        reserved.update(output_artifact_paths(output))
+        if overwrite:
+            # Files on disk may be replaced; names taken by this queue may not.
+            output, index = base, 2
+            while output in reserved:
+                output = base.with_name(f"{base.stem}_{index:03d}{base.suffix}")
+                index += 1
+            reserved.add(output)
+        else:
+            output = unique_output_path(
+                base, scheme="sequence", caption=caption, reserved=reserved)
+            reserved.update(output_artifact_paths(output, caption=caption))
         command = build_render_command(
             source, output, style=style, seconds=seconds, bg=bg, focus=focus,
             python_path=python_path, look_values=look_values,
             fx_values=fx_values, reveal=reveal, preset=preset_value,
+            overwrite=overwrite, **overlay,
         )
         items.append(batch_module.BatchItem(
             image=source,

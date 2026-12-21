@@ -552,6 +552,51 @@ class PresetAndBatchPlanTests(unittest.TestCase):
                 self.assertEqual(item.seconds, 7.0)
                 self.assertEqual(item.command[-2:], ("--preset", "reveal"))
 
+    def test_plan_batch_items_applies_overlay_text_to_every_item(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            image = root / "kali.png"
+            image.write_bytes(b"not decoded by the planner")
+            outdir = root / "out"
+            outdir.mkdir()
+            (outdir / "kali_ascii.caption.txt").write_text("old", encoding="utf-8")
+            overlay = {"title": "KALI", "mantra": "om", "end_card": "end",
+                       "hud": "hud", "caption": "jai", "guides": True}
+
+            items = gui.plan_batch_items(
+                [image], outdir, style="glyph", seconds=10, bg="key",
+                focus=gui.DEFAULT_FOCUS, overlay=overlay,
+            )
+
+            command = items[0].command
+            for flag, value in (("--title", "KALI"), ("--mantra", "om"),
+                                ("--end-card", "end"), ("--hud", "hud"),
+                                ("--caption", "jai")):
+                self.assertEqual(command[command.index(flag) + 1], value)
+            self.assertIn("--guides", command)
+            # an existing caption sidecar must not be clobbered
+            self.assertEqual(items[0].output.name, "kali_ascii_002.mp4")
+
+    def test_plan_batch_items_overwrite_reuses_names_but_keeps_items_apart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            images = [root / "kali.png", root / "kali.jpg"]
+            for image in images:
+                image.write_bytes(b"not decoded by the planner")
+            outdir = root / "out"
+            outdir.mkdir()
+            (outdir / "kali_ascii.mp4").write_bytes(b"previous final")
+
+            items = gui.plan_batch_items(
+                images, outdir, style="glyph", seconds=10, bg="key",
+                focus=gui.DEFAULT_FOCUS, overwrite=True,
+            )
+
+            self.assertEqual([item.output.name for item in items],
+                             ["kali_ascii.mp4", "kali_ascii_002.mp4"])
+            for item in items:
+                self.assertIn("--overwrite", item.command)
+
     def test_plan_batch_items_numbers_duplicate_stems_and_existing_outputs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

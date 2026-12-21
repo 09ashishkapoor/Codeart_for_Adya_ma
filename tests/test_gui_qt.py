@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -75,6 +76,17 @@ class QtWindowTests(unittest.TestCase):
             win._clear_analysis()
             self.assertIsNone(win.photo_pixmap)
             self.assertEqual(win.meta_label.text(), "")
+
+    def test_reapplying_analysis_keeps_chosen_background(self):
+        win = self.win
+        with tempfile.TemporaryDirectory() as temp:
+            photo = _make_photo(Path(temp))
+            win.image_edit.setText(str(photo))
+            self.assertTrue(win._ensure_analysis(str(photo)))
+            win._set_bg("auto")  # user overrides the dark-photo suggestion
+            self.assertTrue(win._ensure_analysis(str(photo)))  # render path
+            self.assertEqual(win._bg(), "auto")
+            win._clear_analysis()
 
     def test_fx_values_validate_depth_model(self):
         win = self.win
@@ -189,6 +201,45 @@ class QtWindowTests(unittest.TestCase):
             win.start_render()
         warn.assert_called_once()
         self.assertFalse(win.running)
+
+
+class BatchDialogSettingsTests(unittest.TestCase):
+    def test_open_batch_passes_overlay_and_overwrite_to_planned_items(self):
+        win = _window()
+        planned = []
+
+        def runner(items, **_kwargs):
+            planned.extend(items)
+            return []
+
+        def run_dialog(dialog):
+            dialog._runner = runner
+            dialog._start()
+            deadline = time.monotonic() + 10
+            while dialog._running and time.monotonic() < deadline:
+                dialog._poll()
+                time.sleep(0.01)
+            dialog._timer.stop()
+            return 0
+
+        with tempfile.TemporaryDirectory() as temp:
+            photo = _make_photo(Path(temp))
+            win.image_edit.setText(str(photo))
+            win.out_edit.setText(temp)
+            win.title_edit.setText("KALI")
+            win.overwrite_check.setChecked(True)
+            try:
+                with mock.patch.object(gui.BatchDialog, "exec", run_dialog):
+                    win.open_batch()
+            finally:
+                win.title_edit.clear()
+                win.overwrite_check.setChecked(False)
+                win.image_edit.clear()
+
+        self.assertEqual(len(planned), 1)
+        command = planned[0].command
+        self.assertEqual(command[command.index("--title") + 1], "KALI")
+        self.assertIn("--overwrite", command)
 
 
 class BatchDialogLogTests(unittest.TestCase):

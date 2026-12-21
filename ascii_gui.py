@@ -23,7 +23,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
     QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QGridLayout,
@@ -38,6 +38,7 @@ import preset_lab
 import render_preset
 import studio_settings
 import studio_runtime
+from studio_theme import STYLESHEET, apply_theme  # noqa: F401
 
 # --- re-exported headless logic (batch.py + tests import these from here) ---
 from studio_gui_logic import (  # noqa: E402,F401
@@ -55,37 +56,6 @@ from studio_gui_logic import (  # noqa: E402,F401
 )
 from studio_common import resolve_frame_count  # noqa: E402,F401
 
-STYLESHEET = f"""
-QMainWindow, QDialog {{ background:{BG}; color:{TEXT}; }}
-QWidget {{ color:{TEXT}; font-family:"Segoe UI"; font-size:13px; background:transparent; }}
-QGroupBox, QScrollArea, QScrollArea > QWidget > QWidget {{ background:{PANEL}; }}
-QLabel#muted {{ color:{MUTED}; }}
-QLabel#drop {{ border:2px dashed #3a3a4a; border-radius:12px; background:{FIELD};
-              padding:14px; color:{MUTED}; }}
-QLabel#drop:hover {{ border-color:{ACCENT}; color:{TEXT}; }}
-QGroupBox {{ border:1px solid {BORDER}; border-radius:12px; margin-top:14px;
-             padding-top:16px; font-weight:700; background:{PANEL}; }}
-QGroupBox::title {{ subcontrol-origin:margin; left:10px; padding:0 4px; color:{MUTED}; }}
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QListWidget {{
-    background:{FIELD}; border:1px solid {BORDER}; border-radius:8px;
-    padding:6px 8px; selection-background-color:{ACCENT}; }}
-QPushButton {{ background:{FIELD}; border:1px solid {BORDER}; border-radius:9px;
-               padding:7px 12px; }}
-QPushButton:hover {{ border-color:{MUTED}; }}
-QPushButton:checked {{ background:{ACCENT}; color:{ACCENT_FG}; font-weight:700; }}
-QPushButton#primary {{ background:{ACCENT}; color:{ACCENT_FG}; font-weight:800;
-                        font-size:15px; padding:11px 18px; border-color:{ACCENT}; }}
-QPushButton#primary:hover {{ background:{ACCENT_HOVER}; }}
-QPushButton#primary:disabled {{ background:{BORDER}; color:{MUTED}; border-color:{BORDER}; }}
-QPushButton#presetCard {{ text-align:left; padding:8px 10px; font-size:12px; color:#ffffff; }}
-QPushButton#presetCard:checked {{ border:2px solid {ACCENT}; }}
-QProgressBar {{ background:{FIELD}; border:1px solid {BORDER}; border-radius:5px;
-                height:12px; text-align:center; }}
-QProgressBar::chunk {{ background:{ACCENT}; border-radius:5px; }}
-QCheckBox {{ spacing:8px; }}
-QScrollArea {{ border:none; background:transparent; }}
-"""
-
 FAMILY_COLORS = {
     "devotional": "#7a1f12", "print": "#8a5a2a", "signal": "#1f4a6a",
     "motion": "#6a5a1a", "glyph": "#3a3a46", "frame": "#5a3a12",
@@ -94,7 +64,7 @@ FAMILY_COLORS = {
 IMAGE_FILTER = "Images (*.jpg *.jpeg *.png *.webp *.avif *.bmp *.tif *.tiff)"
 
 
-def _pixmap_from_pil(im, max_w=520, max_h=760):
+def _pixmap_from_pil(im, max_w=1080, max_h=1920):
     buf = io.BytesIO()
     im.save(buf, format="PNG")
     pix = QPixmap()
@@ -122,7 +92,15 @@ class LookDialog(QDialog):
         self.setMinimumWidth(520)
 
     def _build(self):
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        body.setObjectName("scrollBody")
+        layout = QVBoxLayout(body)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
+        self.resize(560, 640)
         specs = {spec.dest: spec for spec in look.LOOK_FIELDS}
         self.glow_check = QCheckBox("Enable glow")
         self.glow_check.setChecked(self.values.get("glow", "auto") != "off")
@@ -144,7 +122,7 @@ class LookDialog(QDialog):
             if text == "Apply":
                 btn.setObjectName("primary")
             row.addWidget(btn)
-        layout.addLayout(row)
+        outer.addLayout(row)
 
     @staticmethod
     def _field_label(spec):
@@ -194,7 +172,9 @@ class LookDialog(QDialog):
         return edit
 
     def _pick_color(self, edit):
-        color = QColorDialog.getColor(QColor("#eaa23c"), self, "Pick colour")
+        current = QColor(edit.text().strip())
+        color = QColorDialog.getColor(
+            current if current.isValid() else QColor("#eaa23c"), self, "Pick colour")
         if color.isValid():
             edit.setText(color.name())
 
@@ -216,8 +196,7 @@ class LookDialog(QDialog):
         self.values = dict(self.defaults)
         for dest, widget in self.vars.items():
             raw = str(self.defaults.get(dest, ""))
-            if isinstance(widget, QComboBox) and raw in widget.itemText(0) or \
-                    isinstance(widget, QComboBox):
+            if isinstance(widget, QComboBox):
                 idx = widget.findText(raw)
                 if idx >= 0:
                     widget.setCurrentIndex(idx)
@@ -245,7 +224,7 @@ class BatchDialog(QDialog):
 
     def __init__(self, parent, *, images, outdir, style, seconds, bg, preset,
                  fx_values=None, look_values=None, reveal=0.0, focus=DEFAULT_FOCUS,
-                 runner=None):
+                 runner=None, overlay=None, overwrite=False):
         super().__init__(parent)
         self.setWindowTitle("Batch queue")
         self.resize(820, 600)
@@ -257,10 +236,13 @@ class BatchDialog(QDialog):
         self._fx = fx_values
         self._look = look_values or {}
         self._reveal = reveal
+        self._overlay = dict(overlay or {})
+        self._overwrite = bool(overwrite)
         self._runner = runner
         self._cancel = threading.Event()
         self._queue = queue.Queue()
         self._running = False
+        self._close_after_finish = False
 
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
@@ -281,6 +263,10 @@ class BatchDialog(QDialog):
         form = QFormLayout()
         form.addRow("Render preset", self.preset_combo)
         form.addRow("Output folder", QLabel(outdir or "(choose in main window)"))
+        names = [key.replace("_", " ") for key, value in self._overlay.items() if value]
+        form.addRow("Text & guides", QLabel(", ".join(names) or "none"))
+        form.addRow("Existing files",
+                    QLabel("overwrite" if self._overwrite else "keep (number new files)"))
         layout.addLayout(form)
         self.status = QLabel("Add photos, reorder, then Start.")
         layout.addWidget(self.status)
@@ -358,6 +344,7 @@ class BatchDialog(QDialog):
                     bg=self._bg, focus=self._focus, look_values=self._look,
                     fx_values=self._fx, reveal=self._reveal,
                     preset=self.preset_combo.currentText(),
+                    overlay=self._overlay, overwrite=self._overwrite,
                 )
                 self._queue.put(("planned", len(items)))
 
@@ -388,6 +375,17 @@ class BatchDialog(QDialog):
     def _cancel_batch(self):
         self._cancel.set()
         self.status.setText("Cancelling…")
+
+    def reject(self):
+        """Close / Esc / title-bar X: cancel first, close once the worker ends."""
+        if not self._running:
+            super().reject()
+            return
+        if QMessageBox.question(
+                self, "Batch in progress",
+                "Cancel the batch and close this window?") == QMessageBox.Yes:
+            self._close_after_finish = True
+            self._cancel_batch()
 
     def _poll(self):
         try:
@@ -420,6 +418,9 @@ class BatchDialog(QDialog):
                     self.log.appendPlainText(msg[1])
         except queue.Empty:
             pass
+        if self._close_after_finish and not self._running:
+            self._close_after_finish = False
+            super().reject()
 
 
 class App(QMainWindow):
@@ -428,7 +429,7 @@ class App(QMainWindow):
         self.setWindowTitle("ASCII Reel Studio")
         self.setAcceptDrops(True)
         self.resize(1320, 880)
-        self.setMinimumSize(980, 640)
+        self.setMinimumSize(1060, 660)
 
         self.q = queue.Queue()
         self._still_q = queue.Queue()
@@ -455,6 +456,8 @@ class App(QMainWindow):
         self._look_current = "default"
         self._last_style = None
         self._preview_mode = "photo"
+        self._preview_busy = False
+        self._preview_stale = False
         import tempfile
         self._preview_dir = Path(tempfile.mkdtemp(prefix="ascii_preview_"))
         self._catalog = []
@@ -466,6 +469,9 @@ class App(QMainWindow):
         self._sync_style()
         self._update_out_hint()
         self._update_look_summary()
+        for keys, slot in (("Ctrl+O", self.pick_image), ("Ctrl+Return", self.start_render),
+                           ("Esc", self.cancel_render)):
+            QShortcut(QKeySequence(keys), self, activated=slot)
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
@@ -482,7 +488,7 @@ class App(QMainWindow):
         # top bar
         top = QHBoxLayout()
         title = QLabel("ASCII Reel Studio")
-        title.setStyleSheet("font-size:19px;font-weight:700;")
+        title.setObjectName("title")
         top.addWidget(title)
         self.top_summary = QLabel()
         self.top_summary.setObjectName("muted")
@@ -517,37 +523,86 @@ class App(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         panel = QWidget()
+        panel.setObjectName("scrollBody")
         lay = QVBoxLayout(panel)
-        lay.setSpacing(10)
-
-        self.drop_label = QLabel(
-            "🖼  Drop a photo anywhere here\nor click to browse")
-        self.drop_label.setObjectName("drop")
-        self.drop_label.setAlignment(Qt.AlignCenter)
-        self.drop_label.mousePressEvent = lambda e: self.pick_image()
-        lay.addWidget(self.drop_label)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(4)
 
         box, bl = self._group("1 · Photo")
-        row = QHBoxLayout()
         self.image_edit = QLineEdit()
         self.image_edit.setPlaceholderText("Photo path…")
-        self.image_edit.setMinimumWidth(40)
         self.image_edit.editingFinished.connect(self._on_image_typed)
-        browse = QPushButton("Browse")
+        bl.addWidget(self.image_edit)
+        row = QHBoxLayout()
+        browse = QPushButton("Choose photo…")
+        browse.setToolTip("Ctrl+O, or drop a photo anywhere in the window")
         browse.clicked.connect(self.pick_image)
-        self.recent_btn = QPushButton("Recent…")
+        self.recent_btn = QPushButton("Recent")
         self.recent_btn.clicked.connect(self._show_recent_menu)
-        row.addWidget(self.image_edit, 1)
-        row.addWidget(browse)
+        row.addWidget(browse, 1)
         row.addWidget(self.recent_btn)
         bl.addLayout(row)
         self.meta_label = QLabel()
         self.meta_label.setObjectName("muted")
+        self.meta_label.setWordWrap(True)
         bl.addWidget(self.meta_label)
         self.hint_label = QLabel()
         self.hint_label.setWordWrap(True)
         self.hint_label.setObjectName("muted")
         bl.addWidget(self.hint_label)
+        lay.addWidget(box)
+
+        box, bl = self._group("2 · Style && length")
+        bl.addWidget(QLabel("Background"))
+        self.bg_group = QButtonGroup(self)
+        self.bg_auto = self._toggle("✂ Auto cut", self.bg_group, "Remove a busy background")
+        self.bg_key = self._toggle("Black key", self.bg_group,
+                                   "For photos already on black (faster)")
+        self.bg_auto.setChecked(True)
+        bl.addLayout(self._row(self.bg_auto, self.bg_key))
+        bl.addWidget(QLabel("Style"))
+        self.style_group = QButtonGroup(self)
+        self.style_glyph = self._toggle("Glyph loop", self.style_group, "Seamless loop")
+        self.style_line = self._toggle("Line reveal", self.style_group, "One-shot drawing")
+        self.style_glyph.setChecked(True)
+        self.style_glyph.toggled.connect(lambda c: c and self._sync_style())
+        self.style_line.toggled.connect(lambda c: c and self._sync_style())
+        bl.addLayout(self._row(self.style_glyph, self.style_line))
+        self.style_hint = QLabel()
+        self.style_hint.setWordWrap(True)
+        self.style_hint.setObjectName("muted")
+        bl.addWidget(self.style_hint)
+        self.face_row = QWidget()
+        fr = QHBoxLayout(self.face_row)
+        fr.setContentsMargins(0, 0, 0, 0)
+        fr.addWidget(QLabel("Line origin (face height)"), 1)
+        self.face_spin = QDoubleSpinBox()
+        self.face_spin.setRange(0.05, 0.95)
+        self.face_spin.setSingleStep(0.01)
+        self.face_spin.setValue(0.36)
+        fr.addWidget(self.face_spin)
+        bl.addWidget(self.face_row)
+        bl.addWidget(QLabel("Length"))
+        len_row = QHBoxLayout()
+        len_row.setSpacing(4)
+        self._len_group = QButtonGroup(self)
+        self._len_chips = {}
+        for secs in (6, 7, 10, 12):
+            chip = QPushButton(f"{secs}s")
+            chip.setObjectName("chip")
+            chip.setCheckable(True)
+            chip.clicked.connect(lambda _=False, s=secs: self._set_length(s))
+            self._len_group.addButton(chip)
+            self._len_chips[secs] = chip
+            len_row.addWidget(chip)
+        self.length_spin = QSpinBox()
+        self.length_spin.setRange(4, 30)
+        self.length_spin.setValue(10)
+        self.length_spin.setSuffix(" s")
+        self.length_spin.setFixedWidth(72)
+        self.length_spin.valueChanged.connect(self._sync_len_chips)
+        len_row.addWidget(self.length_spin)
+        bl.addLayout(len_row)
         lay.addWidget(box)
 
         box, bl = self._group("Output")
@@ -567,67 +622,10 @@ class App(QMainWindow):
         bl.addWidget(self.open_check)
         lay.addWidget(box)
 
-        box, bl = self._group("2 · Style & length")
-        self.bg_group = QButtonGroup(self)
-        bg_row = QHBoxLayout()
-        bl.addWidget(QLabel("Background"))
-        self.bg_auto = QRadioButton("✂ Auto cut")
-        self.bg_key = QRadioButton("⬛ Black key")
-        self.bg_group.addButton(self.bg_auto)
-        self.bg_group.addButton(self.bg_key)
-        self.bg_auto.setChecked(True)
-        bg_row.addWidget(self.bg_auto)
-        bg_row.addWidget(self.bg_key)
-        bl.addLayout(bg_row)
-        self.style_group = QButtonGroup(self)
-        self.style_glyph = QRadioButton("Glyph loop (seamless)")
-        self.style_line = QRadioButton("Line reveal (one-shot)")
-        self.style_glyph.setChecked(True)
-        self.style_group.addButton(self.style_glyph)
-        self.style_group.addButton(self.style_line)
-        self.style_glyph.toggled.connect(lambda c: c and self._sync_style())
-        self.style_line.toggled.connect(lambda c: c and self._sync_style())
-        bl.addWidget(self.style_glyph)
-        bl.addWidget(self.style_line)
-        self.style_hint = QLabel()
-        self.style_hint.setWordWrap(True)
-        self.style_hint.setObjectName("muted")
-        bl.addWidget(self.style_hint)
-        self.face_row = QWidget()
-        fr = QHBoxLayout(self.face_row)
-        fr.setContentsMargins(0, 0, 0, 0)
-        fr.addWidget(QLabel("Line origin (face height)"))
-        self.face_spin = QDoubleSpinBox()
-        self.face_spin.setRange(0.05, 0.95)
-        self.face_spin.setSingleStep(0.01)
-        self.face_spin.setValue(0.36)
-        fr.addWidget(self.face_spin)
-        bl.addWidget(self.face_row)
-        len_row = QHBoxLayout()
-        len_row.addWidget(QLabel("Length"))
-        self._len_group = QButtonGroup(self)
-        self._len_chips = {}
-        for secs in (6, 7, 10, 12):
-            chip = QPushButton(f"{secs}s")
-            chip.setCheckable(True)
-            chip.clicked.connect(lambda _=False, s=secs: self._set_length(s))
-            self._len_group.addButton(chip)
-            self._len_chips[secs] = chip
-            len_row.addWidget(chip)
-        self.length_spin = QSpinBox()
-        self.length_spin.setRange(4, 30)
-        self.length_spin.setValue(10)
-        self.length_spin.setSuffix(" s")
-        self.length_spin.setFixedWidth(76)
-        self.length_spin.setMinimumWidth(0)
-        self.length_spin.valueChanged.connect(self._sync_len_chips)
-        len_row.addWidget(self.length_spin)
-        bl.addLayout(len_row)
-        lay.addWidget(box)
-
         self.advanced_panel = QWidget()
         al = QVBoxLayout(self.advanced_panel)
-        al.setSpacing(10)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(4)
         box, bl = self._group("Look (glyph)")
         row = QHBoxLayout()
         self.look_combo = QComboBox()
@@ -694,9 +692,24 @@ class App(QMainWindow):
         self.advanced_panel.setVisible(False)
         lay.addStretch(1)
         scroll.setWidget(panel)
-        scroll.setMinimumWidth(350)
-        scroll.setMaximumWidth(400)
+        scroll.setFixedWidth(330)
         return scroll
+
+    @staticmethod
+    def _toggle(text, group, tip):
+        btn = QPushButton(text)
+        btn.setCheckable(True)
+        btn.setToolTip(tip)
+        group.addButton(btn)
+        return btn
+
+    @staticmethod
+    def _row(*widgets):
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        for widget in widgets:
+            row.addWidget(widget, 1)
+        return row
 
     @staticmethod
     def _dbl(lo, hi, val, step):
@@ -723,8 +736,7 @@ class App(QMainWindow):
         row = QHBoxLayout()
         self._preview_group = QButtonGroup(self)
         self._preview_buttons = {}
-        for mode, text in (("photo", "Photo"), ("still", "Still"),
-                           ("draft", "Last still")):
+        for mode, text in (("photo", "Photo"), ("still", "Styled still")):
             btn = QPushButton(text)
             btn.setCheckable(True)
             btn.clicked.connect(lambda _=False, m=mode: self._set_preview_mode(m))
@@ -738,10 +750,17 @@ class App(QMainWindow):
         size_lbl.setObjectName("muted")
         row.addWidget(size_lbl)
         lay.addLayout(row)
-        self.preview_label = QLabel("Choose a photo — drop it anywhere\nin this window")
+        self.preview_label = QLabel()
         self.preview_label.setAlignment(Qt.AlignCenter)
-        self.preview_label.setObjectName("drop")
-        self.preview_label.setMinimumHeight(380)
+        self.preview_label.setObjectName("preview")
+        # Ignored: otherwise the pixmap becomes the label's minimum size and the
+        # window can grow but never shrink.
+        self.preview_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.preview_label.setMinimumSize(260, 320)
+        self.preview_label.setCursor(Qt.PointingHandCursor)
+        self.preview_label.mousePressEvent = lambda e: (
+            self.pick_image() if self.photo_pixmap is None else None)
+        self.preview_label.setText(self.EMPTY_PREVIEW)
         lay.addWidget(self.preview_label, 1)
         self.preview_state = QLabel(
             "Pick a look on the right; the still preview updates here.")
@@ -756,34 +775,30 @@ class App(QMainWindow):
         self.preset_search.setPlaceholderText("Search looks… (try “ash”)")
         self.preset_search.textChanged.connect(self._refresh_preset_cards)
         lay.addWidget(self.preset_search)
-        chips_scroll = QScrollArea()
-        chips_scroll.setWidgetResizable(True)
-        chips_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        chips_scroll.setMaximumHeight(44)
-        chips = QWidget()
-        self._family_row = QHBoxLayout(chips)
-        self._family_row.setContentsMargins(0, 0, 0, 0)
+        chips = QGridLayout()
+        chips.setSpacing(4)
         self._family_group = QButtonGroup(self)
-        for fam in ("all", "devotional", "print", "signal", "motion",
-                    "glyph", "frame", "personal"):
+        for i, fam in enumerate(("all", "devotional", "print", "signal", "motion",
+                                 "glyph", "frame", "personal")):
             btn = QPushButton(fam)
+            btn.setObjectName("chip")
             btn.setCheckable(True)
-            btn.setStyleSheet("font-size:11px;padding:4px 7px;")
-            btn.setMinimumWidth(0)
             btn.clicked.connect(lambda _=False, f=fam: self._set_family(f))
             self._family_group.addButton(btn)
-            self._family_row.addWidget(btn)
+            chips.addWidget(btn, i // 4, i % 4)
             if fam == "all":
                 btn.setChecked(True)
-        self._family_row.addStretch(1)
-        chips_scroll.setWidget(chips)
-        lay.addWidget(chips_scroll)
+        lay.addLayout(chips)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         cards = QWidget()
+        cards.setObjectName("scrollBody")
         self._cards_grid = QGridLayout(cards)
-        self._cards_grid.setSpacing(8)
+        self._cards_grid.setContentsMargins(0, 0, 4, 0)
+        self._cards_grid.setSpacing(6)
+        self._cards_grid.setAlignment(Qt.AlignTop)
         scroll.setWidget(cards)
         lay.addWidget(scroll, 1)
 
@@ -801,8 +816,7 @@ class App(QMainWindow):
             btn.clicked.connect(slot)
             row.addWidget(btn, i // 2, i % 2)
         lay.addLayout(row)
-        box.setMinimumWidth(320)
-        box.setMaximumWidth(380)
+        box.setFixedWidth(330)
         return box
 
     def _build_bottom(self):
@@ -813,11 +827,13 @@ class App(QMainWindow):
         row = QHBoxLayout()
         self.out_hint = QLabel()
         self.out_hint.setObjectName("muted")
+        self.out_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(self.out_hint, 1)
         self.status_label = QLabel("Ready")
         row.addWidget(self.status_label)
         lay.addLayout(row)
         self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
         lay.addWidget(self.progress)
         row = QHBoxLayout()
         self.still_btn = QPushButton("Save still PNG")
@@ -828,11 +844,13 @@ class App(QMainWindow):
         row.addWidget(self.proof_btn)
         row.addStretch(1)
         self.cancel_btn = QPushButton("■ Cancel")
+        self.cancel_btn.setToolTip("Esc")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self.cancel_render)
         row.addWidget(self.cancel_btn)
         self.render_btn = QPushButton("▶  Render reel")
         self.render_btn.setObjectName("primary")
+        self.render_btn.setToolTip("Ctrl+Enter")
         self.render_btn.clicked.connect(self.start_render)
         row.addWidget(self.render_btn)
         self.log_toggle = QPushButton("Details ▸")
@@ -861,6 +879,8 @@ class App(QMainWindow):
         self.log_widget.setVisible(False)
         lay.addWidget(self.log_widget)
         return wrap
+
+    EMPTY_PREVIEW = "Drop a photo anywhere in this window\nor click here to choose one"
 
     # -- small accessors --------------------------------------------------------
     def _style(self):
@@ -919,7 +939,14 @@ class App(QMainWindow):
         self.image_edit.setText(str(path))
         self._remember_image(str(path))
         self._remember_out(self._outdir())
-        self._ensure_analysis(str(path))
+        self.still_pixmap = None
+        self._set_preview_mode("photo")
+        if self._ensure_analysis(str(path)):
+            # Suggest a background only when a photo is loaded; rendering must
+            # not undo a choice the user made afterwards.
+            self._set_bg(self._analysis["bg"])
+            if self._preset() is not None:
+                self.preview_still()
         self._update_out_hint()
 
     def set_photo(self, path):
@@ -968,7 +995,7 @@ class App(QMainWindow):
         self.photo_pixmap = None
         self.still_pixmap = None
         self.preview_label.setPixmap(QPixmap())
-        self.preview_label.setText("Choose a photo — drop it anywhere\nin this window")
+        self.preview_label.setText(self.EMPTY_PREVIEW)
         self.meta_label.setText("")
         self.hint_label.setText("")
 
@@ -976,20 +1003,21 @@ class App(QMainWindow):
         self.photo_pixmap = _pixmap_from_pil(record["image"].copy())
         self.meta_label.setText(record["meta"])
         self.hint_label.setText(record["hint"])
-        self._set_bg(record["bg"])
         self._show_preview()
 
     def _show_preview(self):
-        pix = self.still_pixmap if self._preview_mode in ("still", "draft") \
-            else self.photo_pixmap
+        still = self._preview_mode == "still"
+        pix = self.still_pixmap if still else self.photo_pixmap
         if pix is None:
             self.preview_label.setPixmap(QPixmap())
-            self.preview_label.setText("Choose a photo — drop it anywhere\nin this window")
+            self.preview_label.setText(
+                "No styled still yet — press “Still preview”"
+                if still and self.photo_pixmap is not None else self.EMPTY_PREVIEW)
             return
         self.preview_label.setText("")
-        self.preview_label.setPixmap(pix.scaled(
-            self.preview_label.width(), self.preview_label.height(),
-            Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        size = self.preview_label.contentsRect().size()
+        self.preview_label.setPixmap(
+            pix.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def _analyze(self, path):
         self._clear_analysis()
@@ -1025,7 +1053,8 @@ class App(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._show_preview()
+        # The layout has not resized the preview yet; rescale on the next tick.
+        QTimer.singleShot(0, self._show_preview)
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -1177,9 +1206,14 @@ class App(QMainWindow):
         while self._cards_grid.count():
             item = self._cards_grid.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         style = "reveal" if self._style() == "line" else "glyph"
         self._catalog = preset_lab.preset_catalog(style)
+        if self._selected_preset != DEFAULT_PRESET and self._selected_preset not in {
+                it["name"] for it in self._catalog}:
+            self._selected_preset = DEFAULT_PRESET
+            self.preset_info.setText("")
         query = self.preset_search.text().strip().lower()
         items = [it for it in self._catalog
                  if (self._family in ("all", it["family"]))
@@ -1191,11 +1225,15 @@ class App(QMainWindow):
                   for it in items]
         for i, (name, family, desc) in enumerate(cards):
             card = QPushButton()
-            card.setObjectName("presetCard")
             card.setCheckable(True)
             card.setChecked(name == self._selected_preset)
             color = FAMILY_COLORS.get(family, "#3a3a46")
-            card.setStyleSheet(f"background:{color};")
+            card.setStyleSheet(
+                f"QPushButton {{ text-align:left; padding:7px 10px; font-size:12px;"
+                f" background:{FIELD}; color:{TEXT}; border:2px solid {BORDER};"
+                f" border-left:6px solid {color}; border-radius:8px; }}"
+                f"QPushButton:hover {{ border-color:{MUTED}; border-left-color:{color}; }}"
+                f"QPushButton:checked {{ background:{color}; border-color:{ACCENT}; }}")
             card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             card.setMinimumWidth(0)
             card.setText(f"{name}\n{family}")
@@ -1214,8 +1252,7 @@ class App(QMainWindow):
             btn.setChecked(getattr(btn, "_preset_name", "") == name)
         self.preset_info.setText(f"{family} · {desc}" if desc else family)
         self._update_out_hint()
-        if name != DEFAULT_PRESET and self._image_path() and \
-                Path(self._image_path()).is_file():
+        if self._image_path() and Path(self._image_path()).is_file():
             self.preview_still()
 
     def _require_photo(self):
@@ -1226,68 +1263,77 @@ class App(QMainWindow):
             return None
         return path
 
-    def preview_still(self):
-        source = self._require_photo()
-        preset = self._preset()
-        if source is None or preset is None:
-            return
-        self.preview_state.setText(f"Rendering still for {preset}…")
-        target = self._preview_dir / f"preview_{preset}.png"
+    def _still_command(self, source, target):
+        """Still-frame command using the same settings as a full render."""
+        style = self._style()
+        cmd = [
+            *studio_runtime.renderer_command(style, script=STYLES[style]["script"]),
+            str(source), "--bg", self._bg(), "--still", "3", "-o", str(target),
+        ]
+        if style == "line":
+            cmd += ["--focus", f"0.5,{self.face_spin.value():g}"]
+        else:
+            cmd += look.look_cli_args(self.look_values)
+            cmd += look.look_cli_args(self._fx_values())
+        if self._preset():
+            cmd += ["--preset", self._preset()]
+        return cmd
 
+    def _run_still(self, cmd, target, kind):
         def work():
             try:
-                path = preset_lab.render_preset_still(
-                    source, preset, target, seconds=3.0, overwrite=True)
-                self._still_q.put(("ok", str(path)))
+                result = subprocess.run(
+                    cmd, **{**renderer_popen_kwargs(cwd=BASE), "bufsize": -1})
+                if result.returncode != 0 or not Path(target).is_file():
+                    detail = " ".join((result.stdout or "").split())[-600:]
+                    raise StudioError(detail or "the renderer produced no image")
+                self._still_q.put((kind, str(target)))
             except Exception as exc:  # GUI boundary
-                self._still_q.put(("error", str(exc)))
+                self._still_q.put(("error" if kind == "saved" else "preview_error",
+                                   str(exc)))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def preview_still(self):
+        source = self._require_photo()
+        if source is None:
+            return
+        if self._preview_busy:
+            # Coalesce rapid clicks: render once more with the latest settings.
+            self._preview_stale = True
+            return
+        target = self._preview_dir / "preview.png"
+        try:
+            cmd = self._still_command(source, target) + ["--overwrite"]
+        except (StudioError, ValueError, OSError) as exc:
+            self.preview_state.setText(f"Still failed: {exc}")
+            return
+        self._preview_busy = True
+        self._set_preview_mode("still")
+        self.preview_state.setText(f"Rendering still for {self._selected_preset}…")
+        self._run_still(cmd, target, "preview")
 
     def save_still(self):
         source = self._require_photo()
         if source is None or self.running:
             return
-        outdir = Path(self._outdir())
         try:
-            outdir = resolve_path(outdir)
-            validate_output_directory(outdir)
+            outdir = validate_output_directory(resolve_path(self._outdir()))
             outdir.mkdir(parents=True, exist_ok=True)
         except (StudioError, OSError, RuntimeError) as exc:
             QMessageBox.warning(self, "Output folder", str(exc))
             return
-        stem = Path(source).stem
-        preset = self._preset()
-        if preset:
-            target = outdir / f"{stem}_{preset}_still.png"
-
-            def work():
-                try:
-                    path = preset_lab.render_preset_still(
-                        source, preset, target, overwrite=False)
-                    self._still_q.put(("saved", str(path)))
-                except Exception as exc:  # GUI boundary
-                    self._still_q.put(("error", str(exc)))
-
-            self.preview_state.setText("Saving still…")
-            threading.Thread(target=work, daemon=True).start()
+        label = f"_{self._preset()}" if self._preset() else STYLES[self._style()]["suffix"]
+        target = unique_output_path(
+            outdir / f"{Path(source).stem}{label}_still.png",
+            scheme="timestamp", caption=False)
+        try:
+            cmd = self._still_command(source, target)
+        except (StudioError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Glyph FX", str(exc))
             return
-        target = outdir / f"{stem}{STYLES[self._style()]['suffix']}_still.png"
-        target = unique_output_path(target, scheme="timestamp", caption=False)
-        cmd = [
-            *studio_runtime.renderer_command(
-                self._style(), script=STYLES[self._style()]["script"],
-            ),
-            source, "--bg", self._bg(), "--still", "3", "-o", str(target),
-        ]
-        if self._style() == "glyph":
-            cmd += look.look_cli_args(self.look_values)
-            try:
-                cmd += look.look_cli_args(self._fx_values())
-            except StudioError as exc:
-                QMessageBox.warning(self, "Glyph FX", str(exc))
-                return
-        self._start_job(cmd, target, "still")
+        self.preview_state.setText("Saving still…")
+        self._run_still(cmd, target, "saved")
 
     def audition(self):
         preset = self._preset()
@@ -1359,8 +1405,9 @@ class App(QMainWindow):
         preset = self._selected_preset
         summary = f"{preset} → {name}"
         self.top_summary.setText(summary)
+        self.out_hint.setToolTip("")
         if not outdir:
-            self.out_hint.setText(f"Writes {outdir}/{name}" if outdir else f"Writes {name}")
+            self.out_hint.setText(f"Writes {name}")
             return
         try:
             base = (resolve_path(outdir) / name).resolve()
@@ -1370,7 +1417,8 @@ class App(QMainWindow):
         except (StudioError, OSError, RuntimeError, ValueError):
             self.out_hint.setText(f"Writes {name}")
             return
-        self.out_hint.setText(f"Writes  {target}")
+        self.out_hint.setText(f"Writes  {target.name}   in   {target.parent}")
+        self.out_hint.setToolTip(str(target))
 
     # -- batch --------------------------------------------------------------------------
     def open_batch(self):
@@ -1383,11 +1431,13 @@ class App(QMainWindow):
         focus = DEFAULT_FOCUS if self._style() != "line" \
             else f"0.5,{self.face_spin.value():g}"
         BatchDialog(
-            self, images=list(self._recent), outdir=self._outdir(),
+            self, images=[self._image_path()] if Path(self._image_path()).is_file() else [],
+            outdir=self._outdir(),
             style=self._style(), seconds=float(self.length_spin.value()),
             bg=self._bg(), preset=self._selected_preset, fx_values=fx,
             look_values=self.look_values, reveal=float(self.reveal_spin.value()),
-            focus=focus, runner=batch_module.run_batch).exec()
+            focus=focus, runner=batch_module.run_batch, overlay=self._overlay(),
+            overwrite=self.overwrite_check.isChecked()).exec()
 
     # -- render ---------------------------------------------------------------------------
     def _validated_inputs(self):
@@ -1531,6 +1581,7 @@ class App(QMainWindow):
 
     def closeEvent(self, event):
         if not self.running:
+            shutil.rmtree(self._preview_dir, ignore_errors=True)
             super().closeEvent(event)
             return
         confirm = QMessageBox.question(
@@ -1563,7 +1614,13 @@ class App(QMainWindow):
         try:
             while True:
                 kind, payload = self._still_q.get_nowait()
-                if kind == "error":
+                if kind in ("preview", "preview_error"):
+                    self._preview_busy = False
+                    if self._preview_stale:
+                        self._preview_stale = False
+                        self.preview_still()
+                        continue
+                if kind in ("error", "preview_error"):
                     self.preview_state.setText(f"Still failed: {payload}")
                     self.log_line(f"Still failed: {payload}")
                 else:
@@ -1571,9 +1628,9 @@ class App(QMainWindow):
                     with PILImage.open(payload) as im:
                         self.still_pixmap = _pixmap_from_pil(im.copy())
                     self._set_preview_mode("still")
-                    self._show_preview()
                     self.preview_state.setText(
-                        f"{'Saved' if kind == 'saved' else 'Preview'}: {payload}")
+                        f"Saved: {payload}" if kind == "saved"
+                        else f"Preview · {self._selected_preset}")
                     self.log_line(f"Still: {payload}")
         except queue.Empty:
             pass
@@ -1698,7 +1755,7 @@ class App(QMainWindow):
 def main(argv=None):
     args = list(argv if argv is not None else sys.argv)
     app = QApplication(args)
-    app.setStyleSheet(STYLESHEET)
+    apply_theme(app)
     window = App()
     window.show()
     # `pythonw ascii_gui.py photo.jpg` opens straight onto that photo.
