@@ -422,15 +422,13 @@ class CancellationAndProcessTests(unittest.TestCase):
         self.assertEqual(proc.kill_calls, 1)
         self.assertEqual(proc.stdout.close_calls, 1)
 
-    def test_shared_temp_cleanup_preserves_final_and_sidecar(self):
+    def test_shared_temp_cleanup_preserves_final_and_unrelated_files(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             output = root / "reel.mp4"
-            sidecar = root / "reel.json"
             temporary = root / f".reel.{'a' * 32}.tmp.mp4"
             unrelated = root / f".other.{'b' * 32}.tmp.mp4"
             output.write_bytes(b"final")
-            sidecar.write_text("{}", encoding="utf-8")
             temporary.write_bytes(b"partial")
             unrelated.write_bytes(b"unrelated")
 
@@ -439,7 +437,6 @@ class CancellationAndProcessTests(unittest.TestCase):
             self.assertEqual(removed, 1)
             self.assertFalse(temporary.exists())
             self.assertEqual(output.read_bytes(), b"final")
-            self.assertEqual(sidecar.read_text(encoding="utf-8"), "{}")
             self.assertTrue(unrelated.exists())
 
 

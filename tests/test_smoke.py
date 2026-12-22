@@ -80,7 +80,7 @@ class RealFfmpegSmokeTests(unittest.TestCase):
         self.assertEqual(stream["avg_frame_rate"], "30/1")
         if str(stream.get("nb_frames", "")).isdigit():
             self.assertEqual(int(stream["nb_frames"]), frames)
-        self.assertTrue(path.with_suffix(".json").is_file())
+        self.assertFalse(path.with_suffix(".json").exists())
 
     def test_glyph_one_six_and_full_resolved_render(self):
         for label, arguments, frames in (

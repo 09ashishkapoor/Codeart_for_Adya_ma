@@ -222,9 +222,7 @@ class EffectIntegrationTests(unittest.TestCase):
             self.assertIn("KALI", caption)
             self.assertIn("जय माँ", caption)
             self.assertIn("Source: source.png", caption)
-            sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-            self.assertEqual(sidecar["overlay"]["mantra"], ["काली"])
-            self.assertTrue(sidecar["overlay"]["guides"])
+            self.assertFalse(output.with_suffix(".json").exists())
 
 
 class RevealPackagingTests(unittest.TestCase):
@@ -248,10 +246,7 @@ class RevealPackagingTests(unittest.TestCase):
             caption = output.with_suffix(".caption.txt").read_text(encoding="utf-8")
             self.assertIn("KALI", caption)
             self.assertIn("जय माँ", caption)
-            sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-            self.assertEqual(sidecar["overlay"]["title"], "KALI")
-            self.assertEqual(sidecar["overlay"]["mantra"], ["काली"])
-            self.assertTrue(sidecar["overlay"]["guides"])
+            self.assertFalse(output.with_suffix(".json").exists())
 
 
 class DepthCacheTests(unittest.TestCase):

@@ -479,7 +479,7 @@ class GlyphRendererTests(unittest.TestCase):
         self.assertGreater(int(center.max()), 80)
         self.assertGreater(float(center.std()), 5.0)
 
-    def test_key_mode_exif_orientation_preview_and_sidecar(self):
+    def test_key_mode_exif_orientation_and_preview(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = root / "oriented.jpg"
@@ -489,27 +489,13 @@ class GlyphRendererTests(unittest.TestCase):
             observed = {}
 
             def fake_encode(
-                path, frames, frame_count, *, sidecar_path=None,
-                sidecar_data=None, **kwargs,
+                path, frames, frame_count, **kwargs,
             ):
-                self.assertIsNotNone(sidecar_path)
-                self.assertIsNotNone(sidecar_data)
-                self.assertEqual(sidecar_path, path.with_suffix(".json"))
-                self.assertFalse(sidecar_path.exists())
                 self.assertNotIn("wrote", stdout.getvalue())
                 observed["frame_count"] = frame_count
                 observed["kwargs"] = kwargs
-                observed["sidecar_path"] = sidecar_path
-                observed["sidecar_data"] = sidecar_data
                 observed["frames"] = list(frames)
-                # The renderer must not stage the sidecar itself; the encoder
-                # receives it and commits the pair only after consuming frames.
-                self.assertFalse(sidecar_path.exists())
                 Path(path).write_bytes(b"mock-mp4")
-                sidecar_path.write_text(
-                    json.dumps(sidecar_data, ensure_ascii=False, allow_nan=False),
-                    encoding="utf-8",
-                )
 
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(reel, "require_ffmpeg", return_value=("ffmpeg", "ffprobe")), \
@@ -529,8 +515,7 @@ class GlyphRendererTests(unittest.TestCase):
             self.assertEqual(observed["frame_count"], 1)
             self.assertEqual(observed["kwargs"]["width"], W)
             self.assertEqual(observed["kwargs"]["height"], H)
-            self.assertEqual(observed["sidecar_path"], output.with_suffix(".json"))
-            self.assertEqual(observed["sidecar_data"]["engine"], "ascii_reel")
+            self.assertFalse(output.with_suffix(".json").exists())
             self.assertEqual(fit.call_args.args[0].size, (80, 40))
             self.assertEqual(fit.call_args.kwargs, {"margin": 0.06, "safe_area": True})
             self.assertIsNone(build.call_args.kwargs["mask"])
@@ -540,53 +525,6 @@ class GlyphRendererTests(unittest.TestCase):
             )
             with Image.open(preview / "frame_reel_0000.png") as image:
                 self.assertEqual(image.size, (W, H))
-
-            sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-            self.assertEqual(sidecar["engine"], "ascii_reel")
-            self.assertEqual(sidecar["style"], "glyph")
-            self.assertEqual(sidecar["engine_sha256"], file_sha256(ROOT / "ascii_reel.py"))
-            self.assertEqual(sidecar["shared_sha256"], file_sha256(ROOT / "studio_common.py"))
-            self.assertEqual(sidecar["font"], font_metadata(self.context))
-            self.assertEqual(sidecar["source"]["basename"], source.name)
-            self.assertEqual(len(sidecar["source"]["sha256"]), 64)
-            self.assertEqual(sidecar["source"]["oriented_size"], [80, 40])
-            self.assertEqual(sidecar["seed"], 912)
-            self.assertIs(type(sidecar["seed"]), int)
-            self.assertEqual(sidecar["resolved_seed"], 912)
-            self.assertIs(type(sidecar["resolved_seed"]), int)
-            self.assertEqual(sidecar["requested_frames"], 1)
-            self.assertEqual(sidecar["frames"], 1)
-            self.assertIs(type(sidecar["frames"]), int)
-            self.assertEqual(sidecar["resolved_frames"], 1)
-            self.assertFalse(sidecar["is_full"])
-            self.assertIn("preview", sidecar["render_kind"])
-            self.assertAlmostEqual(sidecar["resolved_seconds"], 1 / FPS)
-            self.assertEqual(sidecar["crf"], 18)
-            self.assertEqual(sidecar["safe_area_bounds"], {
-                "top_fraction": SAFE_TOP,
-                "bottom_fraction": 1.0 - SAFE_BOTTOM,
-                "y0": round(SAFE_TOP * H),
-                "y1": round(SAFE_BOTTOM * H),
-            })
-            self.assertLess(sidecar["safe_area_bounds"]["y0"], sidecar["safe_area_bounds"]["y1"])
-            self.assertIsNone(sidecar["cache_key"])
-            self.assertIsNone(sidecar["cache_version"])
-            self.assertIsNone(sidecar["cache_algorithm_version"])
-            self.assertIn("lo", sidecar["normalization"])
-            self.assertIn("sample_count", sidecar["normalization"])
-            self.assertEqual(sidecar["look"]["camera"], "breath")
-            self.assertEqual(sidecar["look"]["glow"], "auto")
-            self.assertEqual(sidecar["look"]["spark_count"], 55)
-            self.assertEqual(sidecar["look"]["aura_color"], [0.9, 0.1, 0.07])
-            self.assertEqual(sidecar["look_source"], {"preset": None, "file": None})
-            self.assertEqual(sidecar["parameters"]["camera"]["mode"], "breath")
-            self.assertEqual(sidecar["parameters"]["ember_count"],
-                             sidecar["look"]["spark_count"])
-            self.assertEqual(sidecar["reveal"]["seconds"], 0.5)
-            self.assertEqual(sidecar["reveal"]["frames"], 15)
-            self.assertEqual(sidecar["reveal"]["focus"], [0.5, 0.36])
-            self.assertFalse(sidecar["reveal"]["seamless_loop"])
-            self.assertNotIn(str(source.resolve()), json.dumps(sidecar))
 
     def test_seed_is_resolved_to_a_nonnegative_integer(self):
         for value in (True, False, np.bool_(True), 1.0, 1.5, "12", None, -1):
@@ -716,15 +654,13 @@ class GlyphRendererTests(unittest.TestCase):
             self.assertIn("error: ffmpeg missing", stderr.getvalue())
             load.assert_not_called()
 
-    def test_encode_failure_preserves_previous_output_and_sidecar(self):
+    def test_encode_failure_preserves_previous_output(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             source = root / "source.png"
             write_synthetic(source, (100, 120, 140), size=(20, 30))
             output = root / "out.mp4"
-            sidecar_path = output.with_suffix(".json")
             output.write_bytes(b"previous-mp4")
-            sidecar_path.write_text('{"previous": true}', encoding="utf-8")
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(reel, "require_ffmpeg", return_value=("ffmpeg", "ffprobe")), \
                     mock.patch.object(reel, "encode_video", side_effect=reel.StudioError("encode failed")) as encode, \
@@ -736,9 +672,7 @@ class GlyphRendererTests(unittest.TestCase):
             self.assertIn("error: encode failed", stderr.getvalue())
             self.assertNotIn("wrote", stdout.getvalue())
             self.assertEqual(output.read_bytes(), b"previous-mp4")
-            self.assertEqual(json.loads(sidecar_path.read_text(encoding="utf-8")), {"previous": True})
-            self.assertEqual(encode.call_args.kwargs["sidecar_path"], sidecar_path)
-            self.assertEqual(encode.call_args.kwargs["sidecar_data"]["engine"], "ascii_reel")
+            self.assertNotIn("sidecar_path", encode.call_args.kwargs)
 
             new_output = root / "new.mp4"
             with mock.patch.object(reel, "require_ffmpeg", return_value=("ffmpeg", "ffprobe")), \
@@ -775,20 +709,10 @@ class GlyphRendererTests(unittest.TestCase):
                 return image
 
             def fake_encode(
-                path, frames, frame_count, *, sidecar_path=None,
-                sidecar_data=None, **kwargs,
+                path, frames, frame_count, **kwargs,
             ):
-                self.assertIsNotNone(sidecar_path)
-                self.assertIsNotNone(sidecar_data)
-                self.assertEqual(sidecar_path, path.with_suffix(".json"))
-                self.assertFalse(sidecar_path.exists())
                 list(frames)
-                self.assertFalse(sidecar_path.exists())
                 Path(path).write_bytes(b"mock-mp4")
-                sidecar_path.write_text(
-                    json.dumps(sidecar_data, ensure_ascii=False, allow_nan=False),
-                    encoding="utf-8",
-                )
 
             with mock.patch.object(reel, "require_ffmpeg", return_value=("ffmpeg", "ffprobe")), \
                     mock.patch.object(reel, "encode_video", side_effect=fake_encode), \
@@ -809,41 +733,18 @@ class GlyphRendererTests(unittest.TestCase):
             self.assertEqual(second, 0)
             load.assert_not_called()
             self.assertEqual(callback_sizes, [(80, 40), (80, 40)])
-            first_sidecar = json.loads(
-                (output_dir / "first.json").read_text(encoding="utf-8")
-            )
-            second_sidecar = json.loads(
-                (output_dir / "second.json").read_text(encoding="utf-8")
-            )
-            self.assertIsNotNone(first_sidecar["cache_key"])
-            self.assertNotEqual(first_sidecar["cache_key"], second_sidecar["cache_key"])
-            self.assertNotEqual(
-                first_sidecar["source"]["sha256"], second_sidecar["source"]["sha256"]
-            )
-            self.assertEqual(first_sidecar["cache_version"], CUTOUT_CACHE_VERSION)
-            self.assertEqual(
-                first_sidecar["cache_algorithm_version"], cutout_cache_signature()
-            )
-            self.assertEqual(
-                second_sidecar["cache_algorithm_version"], cutout_cache_signature()
-            )
-            self.assertEqual(first_sidecar["font"], dict(self.context.font))
-            self.assertEqual(first_sidecar["source"]["oriented_size"], [80, 40])
+            self.assertFalse((output_dir / "first.json").exists())
+            self.assertFalse((output_dir / "second.json").exists())
             self.assertEqual(list((output_dir / "cut_cache").rglob("*_fit.png")), [])
 
     def _render_with_fake(self, source, arguments, payload):
-        """Run main() with an encoder that commits ``payload`` and its sidecar."""
+        """Run main() with an encoder that commits ``payload``."""
         written = []
 
-        def fake_encode(path, frames, frame_count, *, sidecar_path=None,
-                        sidecar_data=None, **kwargs):
+        def fake_encode(path, frames, frame_count, **kwargs):
             written.append(Path(path))
             list(frames)
             Path(path).write_bytes(payload)
-            sidecar_path.write_text(
-                json.dumps(sidecar_data, ensure_ascii=False, allow_nan=False),
-                encoding="utf-8",
-            )
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.object(reel, "require_ffmpeg", return_value=("ffmpeg", "ffprobe")), \
@@ -863,7 +764,7 @@ class GlyphRendererTests(unittest.TestCase):
 
             first_path, _ = self._render_with_fake(source, arguments, b"first-mp4")
             self.assertEqual(first_path, output)
-            first_sidecar = output.with_suffix(".json").read_bytes()
+            self.assertFalse(output.with_suffix(".json").exists())
             second_path, stdout = self._render_with_fake(
                 source, arguments, b"second-mp4"
             )
@@ -872,9 +773,8 @@ class GlyphRendererTests(unittest.TestCase):
             self.assertEqual(second_path.parent, output.parent)
             self.assertRegex(second_path.name, r"^reel_\d{8}-\d{6}\.mp4$")
             self.assertEqual(output.read_bytes(), b"first-mp4")
-            self.assertEqual(output.with_suffix(".json").read_bytes(), first_sidecar)
             self.assertEqual(second_path.read_bytes(), b"second-mp4")
-            self.assertTrue(second_path.with_suffix(".json").is_file())
+            self.assertFalse(second_path.with_suffix(".json").exists())
             self.assertIn(f"wrote {second_path}", stdout)
 
     def test_overwrite_replaces_the_named_output(self):
@@ -884,9 +784,6 @@ class GlyphRendererTests(unittest.TestCase):
             write_synthetic(source, (90, 120, 140), size=(20, 30))
             output = root / "reel.mp4"
             output.write_bytes(b"old-mp4")
-            output.with_suffix(".json").write_text(
-                '{"previous": true}', encoding="utf-8"
-            )
 
             written, stdout = self._render_with_fake(
                 source,
@@ -896,10 +793,7 @@ class GlyphRendererTests(unittest.TestCase):
 
             self.assertEqual(written, output)
             self.assertEqual(output.read_bytes(), b"new-mp4")
-            self.assertEqual(
-                json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))["engine"],
-                "ascii_reel",
-            )
+            self.assertFalse(output.with_suffix(".json").exists())
             self.assertIn(f"wrote {output}", stdout)
 
     def test_caption_collision_forces_a_unique_stem(self):

@@ -44,9 +44,7 @@ import qa
 import studio_common
 from render_preset import apply_preset
 from studio_common import (
-    CUTOUT_CACHE_VERSION,
     CUTOUT_MODEL_NAME,
-    ENGINE_VERSION,
     FPS,
     H,
     SAFE_BOTTOM,
@@ -54,10 +52,7 @@ from studio_common import (
     W,
     CutoutCache,
     StudioError,
-    cutout_cache_signature,
-    dependency_versions,
     encode_video,
-    file_sha256,
     fit_subject,
     font_descriptor,
     load_font,
@@ -65,10 +60,8 @@ from studio_common import (
     refine_cutout,
     require_ffmpeg,
     resolve_frame_count,
-    source_descriptor,
     unique_output_path,
     validate_render_args,
-    write_json_atomic,
     write_png_atomic,
 )
 
@@ -1034,7 +1027,7 @@ def render_frame(frame_index: int, ctx: RenderContext) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# CLI resolution, transactional output, and sidecar
+# CLI resolution and transactional output
 # ---------------------------------------------------------------------------
 
 
@@ -1226,7 +1219,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--guides", action="store_true", help="draw Instagram safe-area guides")
     parser.add_argument("--caption", default="", help="write a caption block beside the MP4")
     parser.add_argument("--overwrite", action="store_true",
-                        help="replace an existing output, sidecar, and caption")
+                        help="replace an existing output and caption")
     parser.add_argument("--draft", action="store_true",
                         help="render a 360x640 draft preview instead of 1080x1920")
     parser.add_argument("--crf", type=int, default=18, help="H.264 CRF, 0..51")
@@ -1247,225 +1240,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     look_mod.add_look_arguments(parser)
     return parser
-
-
-def _source_sidecar(descriptor: Mapping[str, object], path: Path) -> dict[str, object]:
-    """Normalize the shared portable descriptor without exposing an absolute path."""
-
-    source = dict(descriptor)
-    basename = source.get("basename", source.get("name", path.name))
-    sha256 = source.get("sha256")
-    if not isinstance(sha256, str) or not sha256:
-        raise StudioError("source descriptor did not include a SHA-256 hash")
-
-    oriented_size = source.get("oriented_size")
-    if oriented_size is None:
-        width = source.get("oriented_width", source.get("width"))
-        height = source.get("oriented_height", source.get("height"))
-        if width is None or height is None:
-            raise StudioError("source descriptor did not include oriented dimensions")
-        oriented_size = [int(width), int(height)]
-    else:
-        oriented_size = [int(oriented_size[0]), int(oriented_size[1])]
-
-    source["basename"] = Path(str(basename)).name or path.name
-    source["sha256"] = sha256
-    source["width"] = int(oriented_size[0])
-    source["height"] = int(oriented_size[1])
-    source["oriented_size"] = oriented_size
-    # Defensive portability: never carry a path-like field from a descriptor.
-    for key in ("path", "absolute_path", "source_path", "name"):
-        source.pop(key, None)
-    return source
-
-
-def build_sidecar(
-    options: ResolvedOptions,
-    ctx: RenderContext,
-    source: Mapping[str, object],
-    cache_key: str | None,
-) -> dict[str, object]:
-    resolution = options.resolution
-    requested_seconds = float(options.seconds)
-    resolved_seconds = float(resolution["resolved_seconds"])
-    requested_frames = int(options.frames)
-    resolved_frames = int(resolution["frames"])
-    is_full = bool(resolution["is_full"])
-    render_kind = str(resolution["render_kind"])
-    ink_length = float(sum(stroke.stroke.length for stroke in ctx.pen.strokes))
-    cache_version = CUTOUT_CACHE_VERSION if cache_key is not None else None
-    cache_algorithm_version = cutout_cache_signature() if cache_key is not None else None
-    shared_file = getattr(studio_common, "__file__", None)
-    if not shared_file:
-        raise StudioError("studio_common module path is unavailable")
-
-    return {
-        "engine": "reveal_reel.py",
-        "style": "line_reveal",
-        "version": ENGINE_VERSION,
-        "engine_version": ENGINE_VERSION,
-        "engine_sha256": file_sha256(Path(__file__)),
-        "shared_sha256": file_sha256(Path(shared_file)),
-        "timeline_contract": "one_shot",
-        "timeline": {
-            "contract": "one_shot",
-            "authored_seconds": ctx.timeline.authored_seconds,
-            "trace_start": ctx.timeline.trace_start,
-            "trace_duration": ctx.timeline.trace_duration,
-            "fill_start": ctx.timeline.fill_start,
-            "fill_duration": ctx.timeline.fill_duration,
-            "shimmer_start": ctx.timeline.shimmer_start,
-            "shimmer_duration": ctx.timeline.shimmer_duration,
-            "outro": False,
-        },
-        "source": _source_sidecar(source, options.image),
-        "requested_seconds": requested_seconds,
-        "resolved_seconds": resolved_seconds,
-        "seconds": resolved_seconds,
-        "requested_frames": requested_frames,
-        "resolved_frames": resolved_frames,
-        "frames": resolved_frames,
-        "render_kind": render_kind,
-        "is_full": is_full,
-        "seed": ctx.seed,
-        "resolved_seed": ctx.seed,
-        "seed_use": {
-            "grain": "numpy.random.default_rng(seed), precomputed once per render",
-        },
-        "fps": ctx.fps,
-        "width": ctx.width,
-        "height": ctx.height,
-        "size": [ctx.width, ctx.height],
-        "bg": ctx.bg,
-        "margin": ctx.margin,
-        "safe_area": ctx.safe_area,
-        "safe_area_fraction": {"top": SAFE_TOP, "bottom": 1.0 - SAFE_BOTTOM},
-        "safe_area_bounds": {
-            "top_fraction": SAFE_TOP,
-            "bottom_fraction": 1.0 - SAFE_BOTTOM,
-            "y0": round(SAFE_TOP * ctx.height),
-            "y1": round(SAFE_BOTTOM * ctx.height),
-        },
-        "placement": dict(ctx.placement),
-        "levels": ctx.levels,
-        "focus": list(ctx.focus),
-        "quote": list(ctx.quote),
-        "font": dict(ctx.font_descriptor) if ctx.font_descriptor is not None else None,
-        "normalization": {"method": "clahe", "clip_limit": 2.0, "tile_grid": [8, 8]},
-        "strokes": len(ctx.pen.strokes),
-        "stroke_count": len(ctx.pen.strokes),
-        "ink_px": round(ink_length),
-        "ink_length_px": ink_length,
-        "cache_key": cache_key,
-        "cache_version": cache_version,
-        "cache_algorithm_version": cache_algorithm_version,
-        "crf": ctx.crf,
-        "dependencies": dependency_versions(),
-        "look": ctx.look.as_dict() if ctx.look is not None else None,
-        "print": (
-            {
-                "mode": ctx.look.print_mode, "paper": list(ctx.look.paper),
-                "ink_order": [list(ink) for ink in ctx.look.inks],
-                "inks": [list(ink) for ink in ctx.look.inks],
-                "screen_period": ctx.look.screen_period,
-                "screen_angles": list(ctx.look.screen_angles),
-                "misregistration": ctx.look.misregistration,
-                "grain": ctx.look.print_grain, "boil": ctx.look.print_boil,
-                "edges": ctx.look.print_edges,
-                "double_line": ctx.look.print_double_line,
-                "gold_leaf": ctx.look.gold_leaf,
-                "frame": ctx.look.frame,
-                "gold_leaf_seed": (
-                    postfx.gold_leaf_seed(ctx.seed)
-                    if ctx.look.gold_leaf else None
-                ),
-                "gold_leaf_seed_derivation": (
-                    postfx.GOLD_LEAF_SEED_DERIVATION
-                    if ctx.look.gold_leaf else None
-                ),
-                "thermal": (
-                    postfx.thermal_record(
-                        ctx.width, ctx.height, ctx.seed,
-                        thermal_width=ctx.look.thermal_width,
-                        thermal_length=ctx.look.thermal_length,
-                        thermal_dither=ctx.look.thermal_dither,
-                        thermal_fade=ctx.look.thermal_fade,
-                        thermal_stamp=ctx.look.thermal_stamp,
-                        boil=ctx.look.print_boil,
-                        frame_count=ctx.frame_count,
-                        fps=ctx.fps,
-                    )
-                    if ctx.look.print_mode == "thermal" else None
-                ),
-            }
-            if (ctx.look is not None
-                and (ctx.look.print_mode != "off" or ctx.look.print_edges
-                     or ctx.look.print_double_line or ctx.look.gold_leaf)) else None
-        ),
-        "textmode": (
-            {
-                "mode": ctx.look.textmode,
-                "cols": ctx.look.textmode_cols,
-                "rows": postfx.textmode_grid(
-                    ctx.look.textmode, ctx.look.textmode_cols,
-                    ctx.width, ctx.height,
-                )[0],
-                "palette": postfx.resolve_textmode_palette(
-                    ctx.look.textmode, ctx.look.textmode_palette
-                ),
-                "resolution": [ctx.width, ctx.height],
-                "grid": list(postfx.textmode_grid(
-                    ctx.look.textmode, ctx.look.textmode_cols,
-                    ctx.width, ctx.height,
-                )[1:]),
-            }
-            if ctx.look is not None and ctx.look.textmode != "off" else None
-        ),
-        "signal": (
-            {"mode": ctx.look.signal, "strength": ctx.look.signal_strength}
-            if ctx.look is not None and ctx.look.signal != "off" else None
-        ),
-        "frame": (
-            {
-                "style": ctx.look.frame, "plate": ctx.look.plate,
-                "typography": ctx.look.typography, "cover": ctx.look.cover,
-            }
-            if ctx.look is not None else None
-        ),
-        "accent": (
-            {
-                "name": ctx.look.accent, "seconds": ctx.look.accent_seconds,
-                "position": ctx.look.accent_position,
-            }
-            if ctx.look is not None and ctx.look.accent != "off" else None
-        ),
-        "overlay": (
-            {
-                "title": ctx.overlay.config.title,
-                "end_card": ctx.overlay.config.end_card,
-                "mantra": list(ctx.overlay.config.mantra),
-                "hud": ctx.overlay.config.hud,
-                "guides": ctx.overlay.config.guides,
-                "caption": bool(ctx.overlay.config.caption),
-                "caption_path": ctx.overlay.config.caption_path or None,
-                "title_font": (
-                    overlay_mod.overlay_font_descriptor(ctx.overlay.title_font)
-                    if ctx.overlay.title_font is not None else None
-                ),
-                "mantra_font": (
-                    overlay_mod.overlay_font_descriptor(
-                        ctx.overlay.mantra_font, devanagari=True
-                    )
-                    if ctx.overlay.mantra_font is not None else None
-                ),
-                "hud_font": (
-                    overlay_mod.overlay_font_descriptor(ctx.overlay.hud_font)
-                    if ctx.overlay.hud_font is not None else None
-                ),
-            }
-            if ctx.overlay is not None else None
-        ),
-    }
 
 
 def _compose_frame(ctx: RenderContext, frame_index: int) -> np.ndarray:
@@ -1616,19 +1390,13 @@ def _still_frame_index(seconds_value, frame_count, fps):
     return min(max(index, 0), int(frame_count) - 1)
 
 
-def _write_still_outputs(options: ResolvedOptions, ctx: RenderContext) -> dict:
-    """Render the PNG still or three-up sheet and describe it for the sidecar."""
+def _write_still_outputs(options: ResolvedOptions, ctx: RenderContext) -> None:
+    """Render the PNG still or three-up sheet."""
     if options.still is not None:
         index = _still_frame_index(options.still, ctx.frame_count, ctx.fps)
         frame = _compose_frame(ctx, index)
         write_png_atomic(Image.fromarray(frame), options.output)
-        return {
-            "kind": "still",
-            "seconds": float(options.still),
-            "frame": index,
-            "width": ctx.width,
-            "height": ctx.height,
-        }
+        return
 
     times = [ctx.seconds * part for part in (0.2, 0.5, 0.8)]
     indices = [_still_frame_index(value, ctx.frame_count, ctx.fps) for value in times]
@@ -1636,13 +1404,6 @@ def _write_still_outputs(options: ResolvedOptions, ctx: RenderContext) -> dict:
     for slot, index in enumerate(indices):
         sheet.paste(Image.fromarray(_compose_frame(ctx, index)), (slot * ctx.width, 0))
     write_png_atomic(sheet, options.output)
-    return {
-        "kind": "contact_sheet",
-        "times": times,
-        "frames": indices,
-        "width": ctx.width * len(indices),
-        "height": ctx.height,
-    }
 
 
 def _write_cover(ctx: RenderContext, output: Path, *, overwrite: bool) -> Path | None:
@@ -1737,8 +1498,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
         options.output.parent.mkdir(parents=True, exist_ok=True)
-        source_info = source_descriptor(options.image)
-        rgba, cache_key = prepare_source(
+        rgba, _ = prepare_source(
             options.image,
             options.bg,
             options.output.parent / "cut_cache",
@@ -1780,7 +1540,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             look=look,
         )
 
-        warnings = qa.collect_warnings(
+        for warning in qa.collect_warnings(
             metrics={
                 "mean": float(np.asarray(rgb, dtype=np.float32).mean() / 255.0),
                 "contrast": float(np.asarray(rgb.convert("L"), dtype=np.float32).std() / 255.0),
@@ -1790,8 +1550,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             font={} if ctx.font_descriptor is None else ctx.font_descriptor,
             placement=ctx.placement,
             preset=preset_source,
-        )
-        for warning in warnings:
+        ):
             print(f"warning: {warning}", flush=True)
         print(
             f"  {len(ctx.pen.strokes)} strokes, "
@@ -1807,43 +1566,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         if options.preview is not None:
             options.preview.mkdir(parents=True, exist_ok=True)
 
-        sidecar = build_sidecar(options, ctx, source_info, cache_key)
-        sidecar["preset"] = dict(preset_source) if preset_source else None
-        sidecar["warnings"] = warnings
-        sidecar["draft"] = bool(options.draft)
-        if options.draft:
-            sidecar["output_size"] = list(qa.draft_dimensions(ctx.width, ctx.height))
         if png_mode:
-            still_started = time.perf_counter()
-            still_info = _write_still_outputs(options, ctx)
-            still_elapsed = time.perf_counter() - still_started
-            sidecar["render_kind"] = (
-                "still" if mode == "still" else "contact_sheet"
-            )
-            sidecar["is_full"] = False
-            sidecar["output"] = still_info
-            sidecar["performance"] = {
-                "render_seconds": round(still_elapsed, 3),
-                "frames_per_second": (
-                    round(1.0 / still_elapsed, 3) if still_elapsed > 0 else None
-                ),
-            }
-            write_json_atomic(options.output.with_suffix(".json"), sidecar)
+            _write_still_outputs(options, ctx)
             _write_caption(args, options.output)
             print(f"wrote {options.output}")
             return 0
 
-        # Build metadata before encoding, then let the shared encoder commit the
-        # verified MP4 and its success sidecar as one transactional pair.
-        sidecar_path = options.output.with_suffix(".json")
-        performance: dict[str, object] = {}
-        sidecar["performance"] = performance
+        # The shared encoder owns temporary files, process cleanup, verification
+        # and transactional replacement of the final MP4.
         draft_size = qa.draft_dimensions(ctx.width, ctx.height) if options.draft else None
         output_width, output_height = draft_size or (ctx.width, ctx.height)
         encode_video(
             options.output,
             _frame_iterator(
-                ctx, options.preview, performance, prefix=options.output.stem,
+                ctx, options.preview, prefix=options.output.stem,
                 draft_size=draft_size, workers=workers,
             ),
             frame_count,
@@ -1853,8 +1589,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             crf=ctx.crf,
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
-            sidecar_path=sidecar_path,
-            sidecar_data=sidecar,
         )
         _write_caption(args, options.output)
         _write_cover(ctx, options.output, overwrite=bool(args.overwrite))

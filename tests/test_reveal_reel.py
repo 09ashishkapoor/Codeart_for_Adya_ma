@@ -373,10 +373,7 @@ class SourceAndCacheTests(unittest.TestCase):
 
             descriptor = source_descriptor(path)
             self.assertEqual(descriptor["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
-            portable = reel._source_sidecar(descriptor, path)
-            self.assertNotIn("path", portable)
-            self.assertNotIn("absolute_path", portable)
-            self.assertNotIn(str(path.resolve()), json.dumps(portable))
+            self.assertNotIn(str(path.resolve()), json.dumps(descriptor))
 
     def test_auto_cache_orients_source_and_regenerates_corruption(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -464,17 +461,6 @@ class FontMetadataTests(unittest.TestCase):
             context = make_context(quote=("light",))
         describe.assert_called_once_with(font)
         self.assertEqual(context.font_descriptor, metadata)
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "source.png"
-            Image.new("RGB", (8, 8), "white").save(source)
-            args = reel.build_parser().parse_args(
-                [str(source), "--out", str(root / "reveal.mp4"), "--bg", "key"]
-            )
-            options = reel.resolve_options(args)
-            sidecar = reel.build_sidecar(options, context, source_descriptor(source), None)
-        self.assertEqual(sidecar["font"], metadata)
 
 
 class ValidationTests(unittest.TestCase):
@@ -573,15 +559,11 @@ class ValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             missing = Path(directory) / "missing.png"
             stderr = io.StringIO()
-            with (
-                mock.patch.object(reel, "require_ffmpeg") as preflight,
-                mock.patch.object(reel, "source_descriptor") as descriptor,
-                contextlib.redirect_stderr(stderr),
-            ):
-                status = reel.main([str(missing)])
+            with mock.patch.object(reel, "require_ffmpeg") as preflight:
+                with contextlib.redirect_stderr(stderr):
+                    status = reel.main([str(missing)])
             self.assertEqual(status, 1)
             preflight.assert_not_called()
-            descriptor.assert_not_called()
             self.assertIn("image not found", stderr.getvalue())
 
     def test_arbitrary_frames_are_previews_but_full_count_is_full(self) -> None:
@@ -594,15 +576,11 @@ class ValidationTests(unittest.TestCase):
 
     def test_invalid_seed_is_a_concise_studio_error_before_preflight(self) -> None:
         stderr = io.StringIO()
-        with (
-            mock.patch.object(reel, "require_ffmpeg") as preflight,
-            mock.patch.object(reel, "source_descriptor") as descriptor,
-            contextlib.redirect_stderr(stderr),
-        ):
-            status = reel.main([str(self.source), "--seed", "not-an-integer"])
+        with mock.patch.object(reel, "require_ffmpeg") as preflight:
+            with contextlib.redirect_stderr(stderr):
+                status = reel.main([str(self.source), "--seed", "not-an-integer"])
         self.assertEqual(status, 1)
         preflight.assert_not_called()
-        descriptor.assert_not_called()
         self.assertIn("--seed must be a nonnegative integer", stderr.getvalue())
 
     def test_main_reports_invalid_input_without_preflighting_ffmpeg(self) -> None:
@@ -610,14 +588,12 @@ class ValidationTests(unittest.TestCase):
         stdout = io.StringIO()
         with (
             mock.patch.object(reel, "require_ffmpeg") as preflight,
-            mock.patch.object(reel, "source_descriptor") as descriptor,
             contextlib.redirect_stderr(stderr),
             contextlib.redirect_stdout(stdout),
         ):
             status = reel.main([str(self.source), "--seconds", "nan"])
         self.assertEqual(status, 1)
         preflight.assert_not_called()
-        descriptor.assert_not_called()
         self.assertIn("error:", stderr.getvalue())
         self.assertNotIn("wrote", stdout.getvalue())
 
@@ -644,13 +620,7 @@ class OutputTests(unittest.TestCase):
         rgb, mask = synthetic_canvas()
         return (
             mock.patch.object(reel, "require_ffmpeg", return_value=("ffmpeg", "ffprobe")),
-            mock.patch.object(reel, "source_descriptor", return_value=self.descriptor),
             mock.patch.object(reel, "prepare_source", return_value=(rgba, None)),
-            mock.patch.object(
-                reel,
-                "cutout_cache_signature",
-                return_value={"model_name": "u2net", "model_sha256": None},
-            ),
             mock.patch.object(
                 reel,
                 "fit_subject",
@@ -660,24 +630,19 @@ class OutputTests(unittest.TestCase):
             mock.patch.object(reel, "encode_video", side_effect=encoder),
         )
 
-    def test_encoder_commits_sidecar_pair_and_metadata_is_complete(self) -> None:
+    def test_encoder_commits_media_without_sidecar(self) -> None:
         def successful_encoder(
             output,
             frames,
             frame_count,
-            *,
-            sidecar_path=None,
-            sidecar_data=None,
             **kwargs,
         ):
-            self.assertEqual(sidecar_path, output.with_suffix(".json"))
-            self.assertIsInstance(sidecar_data, dict)
-            self.assertFalse(sidecar_path.exists())
+            self.assertNotIn("sidecar_path", kwargs)
+            self.assertNotIn("sidecar_data", kwargs)
             self.assertEqual(frame_count, 2)
             rendered = list(frames)
             self.assertEqual(len(rendered), 2)
             output.write_bytes(b"synthetic-success")
-            sidecar_path.write_text(json.dumps(sidecar_data), encoding="utf-8")
 
         patches = self.patched_pipeline(successful_encoder)
         stdout = io.StringIO()
@@ -697,46 +662,15 @@ class OutputTests(unittest.TestCase):
 
         self.assertEqual(status, 0)
         self.assertIn("wrote", stdout.getvalue())
-        sidecar = json.loads(self.output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["timeline_contract"], "one_shot")
-        self.assertEqual(sidecar["seed"], 9)
-        self.assertEqual(sidecar["resolved_seed"], 9)
-        self.assertIsInstance(sidecar["seed"], int)
-        self.assertIsInstance(sidecar["resolved_seed"], int)
-        self.assertEqual(sidecar["requested_seconds"], 7.0)
-        self.assertEqual(sidecar["resolved_frames"], 2)
-        self.assertFalse(sidecar["is_full"])
-        self.assertEqual(sidecar["render_kind"], "preview")
-        self.assertEqual(sidecar["source"]["basename"], "source.png")
-        self.assertEqual(sidecar["source"]["oriented_size"], [16, 16])
-        self.assertEqual(
-            sidecar["engine_sha256"],
-            hashlib.sha256(Path(reel.__file__).read_bytes()).hexdigest(),
-        )
-        self.assertEqual(
-            sidecar["shared_sha256"],
-            hashlib.sha256(Path(studio_common.__file__).read_bytes()).hexdigest(),
-        )
-        self.assertIsNone(sidecar["font"])
-        self.assertIsNone(sidecar["cache_key"])
-        self.assertIsNone(sidecar["cache_version"])
-        self.assertIsNone(sidecar["cache_algorithm_version"])
-        self.assertTrue(sidecar["safe_area"])
-        self.assertEqual(sidecar["placement"]["x"], 4)
-        self.assertEqual(sidecar["levels"], 5)
-        self.assertEqual(sidecar["quote"], [])
-        self.assertEqual(sidecar["focus"], [0.5, 0.4])
-        self.assertIn("dependencies", sidecar)
-        self.assertNotIn(str(self.source.resolve()), json.dumps(sidecar))
+        self.assertEqual(self.output.read_bytes(), b"synthetic-success")
+        self.assertFalse(self.output.with_suffix(".json").exists())
 
-    def test_encoder_failure_preserves_output_and_writes_no_sidecar(self) -> None:
+    def test_encoder_failure_preserves_output(self) -> None:
         previous = b"previous-success"
         self.output.write_bytes(previous)
 
         def failing_encoder(*args, **kwargs):
-            self.assertEqual(kwargs["sidecar_path"], self.output.with_suffix(".json"))
-            self.assertIsInstance(kwargs["sidecar_data"], dict)
-            self.assertFalse(kwargs["sidecar_path"].exists())
+            self.assertNotIn("sidecar_path", kwargs)
             raise StudioError("synthetic encoder failure")
 
         patches = self.patched_pipeline(failing_encoder)
@@ -759,17 +693,13 @@ class OutputTests(unittest.TestCase):
         self.assertNotIn("wrote", stdout.getvalue())
         self.assertIn("synthetic encoder failure", stderr.getvalue())
 
-    def test_encoder_failure_preserves_previous_output_and_sidecar(self) -> None:
+    def test_encoder_failure_preserves_previous_output(self) -> None:
         previous_video = b"previous-success"
-        previous_sidecar = b'{"previous": true}\n'
         self.output.write_bytes(previous_video)
-        sidecar_path = self.output.with_suffix(".json")
-        sidecar_path.write_bytes(previous_sidecar)
 
         def failing_encoder(*args, **kwargs):
-            self.assertEqual(kwargs["sidecar_path"], sidecar_path)
-            self.assertEqual(sidecar_path.read_bytes(), previous_sidecar)
-            raise StudioError("synthetic pair commit failure")
+            self.assertNotIn("sidecar_path", kwargs)
+            raise StudioError("synthetic encoder failure")
 
         patches = self.patched_pipeline(failing_encoder)
         arguments = [
@@ -786,15 +716,13 @@ class OutputTests(unittest.TestCase):
             status = reel.main(arguments)
         self.assertEqual(status, 1)
         self.assertEqual(self.output.read_bytes(), previous_video)
-        self.assertEqual(sidecar_path.read_bytes(), previous_sidecar)
+        self.assertFalse(self.output.with_suffix(".json").exists())
         self.assertNotIn("wrote", stdout.getvalue())
-        self.assertIn("synthetic pair commit failure", stderr.getvalue())
+        self.assertIn("synthetic encoder failure", stderr.getvalue())
 
     def test_keyboard_interrupt_returns_130_without_success_record(self) -> None:
         def interrupted_encoder(*args, **kwargs):
-            self.assertEqual(kwargs["sidecar_path"], self.output.with_suffix(".json"))
-            self.assertIsInstance(kwargs["sidecar_data"], dict)
-            self.assertFalse(kwargs["sidecar_path"].exists())
+            self.assertNotIn("sidecar_path", kwargs)
             raise KeyboardInterrupt
 
         patches = self.patched_pipeline(interrupted_encoder)
@@ -809,28 +737,6 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(status, 130)
         self.assertFalse(self.output.with_suffix(".json").exists())
         self.assertIn("interrupted", stderr.getvalue())
-
-    def test_auto_cache_algorithm_signature_is_recorded(self) -> None:
-        args = reel.build_parser().parse_args(
-            [
-                str(self.source),
-                "--out", str(self.output),
-                "--bg", "auto",
-            ]
-        )
-        options = reel.resolve_options(args)
-        signature = {
-            "format_version": studio_common.CUTOUT_CACHE_VERSION,
-            "rembg_version": "synthetic",
-            "model_name": "u2net",
-            "model_sha256": None,
-        }
-        with mock.patch.object(reel, "cutout_cache_signature", return_value=signature) as describe:
-            sidecar = reel.build_sidecar(options, self.context, self.descriptor, "auto-key")
-        describe.assert_called_once_with()
-        self.assertEqual(sidecar["cache_algorithm_version"], signature)
-        self.assertEqual(sidecar["cache_key"], "auto-key")
-        self.assertEqual(sidecar["cache_version"], studio_common.CUTOUT_CACHE_VERSION)
 
     def run_with_encoder(self, encoder, *arguments: str) -> str:
         """Run main() with a fake encoder and return its stdout."""
@@ -849,12 +755,10 @@ class OutputTests(unittest.TestCase):
 
     @staticmethod
     def committing_encoder(written, payloads):
-        def encoder(output, frames, frame_count, *, sidecar_path=None,
-                    sidecar_data=None, **kwargs):
+        def encoder(output, frames, frame_count, **kwargs):
             written.append(Path(output))
             list(frames)
             Path(output).write_bytes(payloads[len(written) - 1])
-            sidecar_path.write_text(json.dumps(sidecar_data), encoding="utf-8")
 
         return encoder
 
@@ -862,7 +766,6 @@ class OutputTests(unittest.TestCase):
         written: list[Path] = []
         encoder = self.committing_encoder(written, [b"first-video", b"second-video"])
         self.run_with_encoder(encoder, "--out", str(self.output))
-        first_sidecar = self.output.with_suffix(".json").read_bytes()
         stdout = self.run_with_encoder(encoder, "--out", str(self.output))
 
         self.assertEqual(written[0], self.output)
@@ -871,14 +774,12 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(second.parent, self.output.parent)
         self.assertRegex(second.name, r"^reveal_\d{8}-\d{6}\.mp4$")
         self.assertEqual(self.output.read_bytes(), b"first-video")
-        self.assertEqual(self.output.with_suffix(".json").read_bytes(), first_sidecar)
         self.assertEqual(second.read_bytes(), b"second-video")
-        self.assertTrue(second.with_suffix(".json").is_file())
+        self.assertFalse(second.with_suffix(".json").exists())
         self.assertIn(f"wrote {second}", stdout)
 
     def test_overwrite_replaces_the_named_output(self) -> None:
         self.output.write_bytes(b"old-video")
-        self.output.with_suffix(".json").write_bytes(b'{"previous": true}\n')
         written: list[Path] = []
         encoder = self.committing_encoder(written, [b"new-video"])
 
@@ -888,10 +789,7 @@ class OutputTests(unittest.TestCase):
 
         self.assertEqual(written, [self.output])
         self.assertEqual(self.output.read_bytes(), b"new-video")
-        self.assertEqual(
-            json.loads(self.output.with_suffix(".json").read_text(encoding="utf-8"))["engine"],
-            "reveal_reel.py",
-        )
+        self.assertFalse(self.output.with_suffix(".json").exists())
         self.assertIn(f"wrote {self.output}", stdout)
 
     def test_caption_collision_forces_a_unique_stem(self) -> None:
@@ -951,8 +849,6 @@ class OutputTests(unittest.TestCase):
         from studio_common import encode_video
 
         output = self.root / "smoke.mp4"
-        sidecar_path = output.with_suffix(".json")
-        sidecar_data = {"timeline_contract": "one_shot", "seed": 7}
         frames = [
             np.zeros((96, 64, 3), dtype=np.uint8),
             np.full((96, 64, 3), 180, dtype=np.uint8),
@@ -967,12 +863,10 @@ class OutputTests(unittest.TestCase):
             crf=18,
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
-            sidecar_path=sidecar_path,
-            sidecar_data=sidecar_data,
         )
         self.assertTrue(output.is_file())
         self.assertGreater(output.stat().st_size, 0)
-        self.assertEqual(json.loads(sidecar_path.read_text(encoding="utf-8")), sidecar_data)
+        self.assertFalse(output.with_suffix(".json").exists())
 
 
 class ProgressReportTests(unittest.TestCase):

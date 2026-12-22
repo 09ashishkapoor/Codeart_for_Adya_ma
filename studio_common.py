@@ -110,7 +110,7 @@ def _output_path(output, suffix=".mp4") -> Path:
 def output_artifact_paths(path, *, caption=False) -> tuple[Path, ...]:
     """Return every file a render may write beside its primary output."""
     destination = Path(path)
-    paths = [destination, destination.with_suffix(".json")]
+    paths = [destination]
     if caption:
         paths.append(destination.with_suffix(".caption.txt"))
     return tuple(paths)
@@ -136,7 +136,7 @@ def unique_output_path(
     reserved=(),
     now=None,
 ) -> Path:
-    """Return a path whose primary output, sidecar, and caption are all free.
+    """Return a path whose primary output and caption are all free.
 
     ``scheme='timestamp'`` appends ``_YYYYMMDD-HHMMSS`` on collision (the GUI
     and single renders). ``scheme='sequence'`` appends ``_002``, ``_003``, ...
@@ -949,7 +949,7 @@ def fit_subject(rgba, margin=0.06, safe_area=True):
     each side receives ``margin / 2``.  With ``safe_area=True`` that rectangle is
     x=[0, W], y=[SAFE_TOP*H, SAFE_BOTTOM*H]; otherwise it is the full canvas.
     Returns ``(rgb_canvas, alpha_mask, placement)`` with pixel and safe-rectangle
-    metadata suitable for a render sidecar.
+    returned for optional provenance metadata.
     """
 
     if not isinstance(rgba, Image.Image) or rgba.mode != "RGBA":
@@ -1195,7 +1195,7 @@ def font_descriptor(font) -> dict | None:
     """Return portable PIL font family/style/basename metadata.
 
     ``None`` and Pillow's built-in bitmap default font return ``None``.  Font
-    paths are reduced to a basename so sidecars never leak local absolute paths.
+    paths are reduced to a basename so metadata never leaks local absolute paths.
     """
 
     if font is None or isinstance(font, ImageFont.ImageFont):
@@ -1222,8 +1222,8 @@ def cleanup_temporary_videos(output_path) -> int:
     """Remove only UUID-named encoder temps for ``output_path``; return a count.
 
     The accepted name is exactly ``.<output.stem>.<32 lowercase hex>.tmp.mp4``
-    in the destination directory.  Final videos, JSON sidecars, unrelated
-    outputs, other stems, and similarly named directories are never removed.
+    in the destination directory.  Final videos, unrelated outputs, other
+    stems, and similarly named directories are never removed.
     This is safe for the GUI to call after cancellation or an interrupted render.
     """
 
@@ -1325,7 +1325,7 @@ def dependency_versions() -> dict:
     """Return package/tool versions without importing optional packages.
 
     OpenCV and rembg can be expensive to import, so they are never imported just
-    to populate a sidecar.  If distribution metadata is unavailable, only
+    to populate optional provenance metadata.  If distribution metadata is unavailable, only
     already-loaded module attributes are consulted as a fallback.  FFmpeg and
     FFprobe are queried with ``-version`` when present; missing tools are omitted.
     """
@@ -1629,112 +1629,6 @@ def _verify_video(
         raise StudioError("encoded MP4 is not faststart (moov must precede mdat)")
 
 
-def _stage_json_sidecar(path: Path, data) -> Path:
-    try:
-        payload = json.dumps(
-            data, ensure_ascii=False, indent=2, allow_nan=False
-        ) + "\n"
-    except (TypeError, ValueError) as exc:
-        raise StudioError(f"cannot serialize sidecar JSON: {_concise_detail(exc)}") from exc
-    temporary = path.parent / f".{path.stem}.{uuid.uuid4().hex}.tmp.json"
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(temporary, "x", encoding="utf-8", newline="\n") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except OSError as exc:
-        _unlink_if_present(temporary)
-        raise StudioError(f"cannot stage sidecar JSON: {_concise_detail(exc)}") from exc
-    return temporary
-
-
-def _backup_existing(path: Path) -> Path | None:
-    if not os.path.lexists(path):
-        return None
-    backup = path.parent / f".{path.name}.{uuid.uuid4().hex}.bak"
-    try:
-        shutil.copy2(path, backup)
-    except OSError as exc:
-        _unlink_if_present(backup)
-        raise StudioError(f"cannot back up {path.name!r}: {_concise_detail(exc)}") from exc
-    return backup
-
-
-def _commit_video_and_sidecar(
-    temporary: Path,
-    destination: Path,
-    sidecar_temporary: Path,
-    sidecar: Path,
-) -> None:
-    """Commit a verified MP4/JSON pair, restoring both on any replace failure."""
-
-    backups: dict[Path, Path] = {}
-    preserve_backups: set[Path] = set()
-    installed: set[Path] = set()
-    backups_ready = False
-    try:
-        for final_path in (destination, sidecar):
-            backup = _backup_existing(final_path)
-            if backup is not None:
-                backups[final_path] = backup
-        backups_ready = True
-        try:
-            os.replace(temporary, destination)
-        except OSError as exc:
-            raise StudioError(
-                f"cannot replace output {destination.name!r}: {_concise_detail(exc)}"
-            ) from exc
-        installed.add(destination)
-        try:
-            os.replace(sidecar_temporary, sidecar)
-        except OSError as exc:
-            raise StudioError(
-                f"cannot replace sidecar {sidecar.name!r}: {_concise_detail(exc)}"
-            ) from exc
-        installed.add(sidecar)
-    except BaseException as exc:
-        rollback_errors = []
-        if backups_ready:
-            for final_path in (destination, sidecar):
-                backup = backups.get(final_path)
-                if backup is not None:
-                    # Preserve this copy unless restoration actually succeeds.
-                    preserve_backups.add(backup)
-                try:
-                    if backup is not None:
-                        os.replace(backup, final_path)
-                    elif final_path in installed:
-                        final_path.unlink()
-                except FileNotFoundError as rollback_exc:
-                    if backup is not None:
-                        backup_note = f" (backup {backup.name})"
-                        rollback_errors.append(
-                            f"{final_path.name}{backup_note}: {_concise_detail(rollback_exc)}"
-                        )
-                except Exception as rollback_exc:
-                    backup_note = f" (backup {backup.name})" if backup is not None else ""
-                    rollback_errors.append(
-                        f"{final_path.name}{backup_note}: {_concise_detail(rollback_exc)}"
-                    )
-                else:
-                    if backup is not None:
-                        preserve_backups.discard(backup)
-        if rollback_errors:
-            raise StudioError(
-                "output rollback failed: " + "; ".join(rollback_errors)
-            ) from exc
-        if isinstance(exc, StudioError):
-            raise
-        if isinstance(exc, Exception):
-            raise StudioError(f"cannot commit output: {_concise_detail(exc)}") from exc
-        raise
-    finally:
-        for backup in backups.values():
-            if backup not in preserve_backups:
-                _unlink_if_present(backup)
-
-
 def encode_video(
     output_path,
     frames,
@@ -1746,17 +1640,13 @@ def encode_video(
     crf=18,
     ffmpeg=None,
     ffprobe=None,
-    sidecar_path=None,
-    sidecar_data=None,
 ):
     """Transactionally stream raw RGB24 frames into a verified H.264 MP4.
 
     Preflight happens before the frame iterable is consumed.  Encoding targets a
     unique temporary .mp4 beside the destination; only successful ffprobe
     verification permits ``os.replace`` onto the final path.  Any failure leaves
-    an existing final MP4 untouched and removes the temporary file.  When both
-    sidecar kwargs are supplied, JSON is staged before ffmpeg starts and the
-    verified MP4/JSON pair is committed with rollback.
+    an existing final MP4 untouched and removes the temporary file.
     """
 
     destination = _output_path(output_path)
@@ -1773,30 +1663,12 @@ def encode_video(
         raise StudioError("width and height must be even for yuv420p")
     if not _is_integer(crf) or not MIN_CRF <= crf <= MAX_CRF:
         raise StudioError(f"crf must be an integer from {MIN_CRF} to {MAX_CRF}")
-    if (sidecar_path is None) != (sidecar_data is None):
-        raise StudioError("sidecar_path and sidecar_data must be supplied together")
     if destination.is_dir():
         raise StudioError(f"output path is a directory: {destination.name}")
 
-    sidecar = None
-    if sidecar_path is not None:
-        try:
-            sidecar = Path(sidecar_path)
-        except (TypeError, ValueError) as exc:
-            raise StudioError("sidecar_path must be a filesystem path") from exc
-        if sidecar.is_dir():
-            raise StudioError(f"sidecar path is a directory: {sidecar.name}")
-        if os.path.normcase(os.path.abspath(destination)) == os.path.normcase(os.path.abspath(sidecar)):
-            raise StudioError("sidecar_path must differ from output_path")
-
-    started = time.perf_counter()
-    sidecar_temporary = None
     try:
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if sidecar is not None:
-                sidecar.parent.mkdir(parents=True, exist_ok=True)
-                sidecar_temporary = _stage_json_sidecar(sidecar, sidecar_data)
         except OSError as exc:
             raise StudioError(
                 f"cannot create output directory: {_concise_detail(exc)}"
@@ -1809,7 +1681,6 @@ def encode_video(
         ffmpeg_path = os.fsdecode(os.fspath(ffmpeg))
         ffprobe_path = os.fsdecode(os.fspath(ffprobe))
     except BaseException:
-        _unlink_if_present(sidecar_temporary)
         raise
 
     temporary = None
@@ -1907,28 +1778,12 @@ def encode_video(
             fps=fps_value,
             frame_count=frame_count,
         )
-        if sidecar is not None and isinstance(sidecar_data, dict):
-            # The frame generator updates its performance dict while encoding;
-            # re-stage now so the committed sidecar includes frame + encode time.
-            elapsed = time.perf_counter() - started
-            performance = sidecar_data.setdefault("performance", {})
-            if isinstance(performance, dict):
-                performance["encode_seconds"] = round(elapsed, 3)
-                performance["encoder_frames_per_second"] = (
-                    round(frame_count / elapsed, 3) if elapsed > 0 else None
-                )
-            updated = _stage_json_sidecar(sidecar, sidecar_data)
-            _unlink_if_present(sidecar_temporary)
-            sidecar_temporary = updated
-        if sidecar is None:
-            try:
-                os.replace(temporary, destination)
-            except OSError as exc:
-                raise StudioError(
-                    f"cannot replace output {destination.name!r}: {_concise_detail(exc)}"
-                ) from exc
-        else:
-            _commit_video_and_sidecar(temporary, destination, sidecar_temporary, sidecar)
+        try:
+            os.replace(temporary, destination)
+        except OSError as exc:
+            raise StudioError(
+                f"cannot replace output {destination.name!r}: {_concise_detail(exc)}"
+            ) from exc
         committed = True
         return destination
     except BaseException as exc:
@@ -1951,7 +1806,6 @@ def encode_video(
             _finish_stderr(proc, stderr_thread)
         if not committed:
             _unlink_if_present(temporary)
-        _unlink_if_present(sidecar_temporary)
 
 
 __all__ = [

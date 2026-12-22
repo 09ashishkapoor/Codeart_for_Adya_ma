@@ -95,123 +95,76 @@ class EffectIntegrationTests(unittest.TestCase):
             [str(self.source), "--still", "1", "-o", str(output), *extra]
         )
         self.assertEqual(code, 0, stderr or stdout)
-        return output, json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+        self.assertFalse(output.with_suffix(".json").exists())
+        return output
 
-    def test_riso_print_changes_pixels_and_records_settings(self):
-        output, sidecar = self.render("riso.png", [
+    def test_riso_print_changes_pixels(self):
+        output = self.render("riso.png", [
             "--print", "riso", "--paper", "0.96,0.94,0.88",
             "--inks", "#0078BF,#FF48B0,#FFE800", "--screen-period", "6",
             "--screen-angles", "15,75,0", "--misregistration", "2",
         ])
         self.assertNotEqual(output.read_bytes(), self.baseline)
-        self.assertEqual(sidecar["print"]["mode"], "riso")
-        self.assertEqual(len(sidecar["print"]["inks"]), 3)
-        self.assertEqual(
-            sidecar["print"]["ink_order"], sidecar["print"]["inks"]
-        )
-        self.assertEqual(sidecar["print"]["screen_angles"], [15.0, 75.0, 0.0])
-        self.assertIsNone(sidecar["print"]["thermal"])
 
-    def test_thermal_changes_pixels_and_records_receipt(self):
-        output, sidecar = self.render("thermal.png", [
+    def test_thermal_changes_pixels(self):
+        output = self.render("thermal.png", [
             "--print", "thermal", "--thermal-dither", "bayer",
             "--thermal-width", "0.62", "--thermal-length", "0.94",
             "--thermal-fade", "0.55", "--thermal-stamp", "1.0",
         ])
         self.assertNotEqual(output.read_bytes(), self.baseline)
-        record = sidecar["print"]
-        self.assertEqual(record["mode"], "thermal")
-        block = record["thermal"]
-        self.assertIsNotNone(block)
-        self.assertEqual(block["paper_px"], [670, 1805])
-        self.assertEqual(block["paper_origin"], [205, 57])
-        self.assertEqual(block["dot_matrix"], [384, 1150])
-        self.assertEqual(block["dither"], "bayer")
-        self.assertEqual(block["stamp_text"], "20/05/2026 12:34")
-        self.assertEqual(block["barcode"], "procedural-60-module")
-        self.assertTrue(block["paper_texture"])
-        self.assertTrue(block["tear_edge"])
-        self.assertEqual(block["boil_period_frames"], 1)
 
-    def test_flat_heritage_flags_change_pixels_and_record_finish(self):
-        output, sidecar = self.render("heritage.png", [
+    def test_flat_heritage_flags_change_pixels(self):
+        output = self.render("heritage.png", [
             "--print", "flat", "--paper", "0.94,0.90,0.79",
             "--inks", "#D33A16,#0C0A09", "--print-invert", "on",
             "--print-edges", "0.9", "--print-double-line", "2",
             "--gold-leaf", "0.5", "--frame", "floral-border",
         ])
         self.assertNotEqual(output.read_bytes(), self.baseline)
-        record = sidecar["print"]
-        self.assertEqual(record["mode"], "flat")
-        self.assertEqual(record["ink_order"], record["inks"])
-        self.assertEqual(record["edges"], 0.9)
-        self.assertEqual(record["double_line"], 2.0)
-        self.assertEqual(record["gold_leaf"], 0.5)
-        self.assertEqual(
-            record["gold_leaf_seed"],
-            (1234 * 0x9E3779B1 + 0x47C0A11) & 0xFFFFFFFF,
-        )
-        self.assertIn("0x9E3779B1", record["gold_leaf_seed_derivation"])
-        self.assertEqual(sidecar["frame"]["style"], "floral-border")
 
-    def test_textmode_changes_pixels_and_records_grid(self):
-        output, sidecar = self.render("teletext.png", [
+    def test_textmode_changes_pixels(self):
+        output = self.render("teletext.png", [
             "--textmode", "teletext", "--textmode-cols", "80",
             "--textmode-palette", "teletext",
         ])
         self.assertNotEqual(output.read_bytes(), self.baseline)
-        block = sidecar["textmode"]
-        self.assertEqual(block["mode"], "teletext")
-        self.assertEqual(block["cols"], 80)
-        self.assertEqual(block["rows"], 50)
-        self.assertEqual(block["palette"], "teletext")
-        self.assertEqual(block["resolution"], [1080, 1920])
-        self.assertEqual(block["grid"], [160, 150])
 
-    def test_glyph_pack_changes_pixels_and_records_pack(self):
-        output, sidecar = self.render("sextant.png", ["--glyph-set", "sextant"])
+    def test_glyph_pack_changes_pixels(self):
+        output = self.render("sextant.png", ["--glyph-set", "sextant"])
         self.assertNotEqual(output.read_bytes(), self.baseline)
-        self.assertEqual(sidecar["glyph_set"]["name"], "sextant")
-        self.assertEqual(sidecar["glyph_set"]["fallback"], None)
 
-    def test_duotone_changes_colour_and_is_recorded(self):
-        output, sidecar = self.render("duotone.png", [
+    def test_duotone_changes_colour(self):
+        output = self.render("duotone.png", [
             "--duotone", "sindoor", "--saturation", "0",
         ])
         self.assertNotEqual(output.read_bytes(), self.baseline)
-        self.assertEqual(sidecar["look"]["duotone"], "sindoor")
-        self.assertEqual(sidecar["look"]["saturation"], 0.0)
 
-    def test_frame_signal_accent_and_plate_are_recorded(self):
-        output, sidecar = self.render("packaged.png", [
+    def test_frame_signal_accent_and_plate_change_pixels(self):
+        output = self.render("packaged.png", [
             "--frame", "yantra", "--plate", "paper", "--signal", "scanlines",
             "--accent", "pulse", "--accent-position", "ambient",
         ])
         self.assertNotEqual(output.read_bytes(), self.baseline)
-        self.assertEqual(sidecar["frame"]["style"], "yantra")
-        self.assertEqual(sidecar["frame"]["plate"], "paper")
-        self.assertEqual(sidecar["signal"]["mode"], "scanlines")
-        self.assertEqual(sidecar["accent"]["name"], "pulse")
 
-    def test_warning_is_recorded_for_flat_source(self):
+    def test_warning_is_reported_for_flat_source(self):
         flat = self.root / "flat.png"
         Image.new("RGB", (540, 960), (80, 80, 80)).save(flat)
         output = self.root / "flat_render.png"
         code, stdout, stderr = run_main([str(flat), "--still", "1", "-o", str(output)])
         self.assertEqual(code, 0, stderr or stdout)
-        sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertTrue(sidecar["warnings"])
+        warnings = [line for line in stdout.splitlines() if line.startswith("warning:")]
+        self.assertTrue(warnings)
         self.assertTrue(any("contrast" in warning or "blank" in warning
-                            for warning in sidecar["warnings"]))
+                            for warning in warnings))
 
     def test_custom_charset_file_loads(self):
         charset = self.root / "chars.txt"
         charset.write_text(" .:-=+*#%@\n", encoding="utf-8")
-        output, sidecar = self.render("custom.png", [
+        output = self.render("custom.png", [
             "--glyph-set", "custom", "--custom-charset", str(charset),
         ])
         self.assertTrue(output.is_file())
-        self.assertEqual(sidecar["glyph_set"]["name"], "custom")
 
 
 class VideoModeTests(unittest.TestCase):
@@ -236,8 +189,7 @@ class VideoModeTests(unittest.TestCase):
                 "-o", str(output),
             ])
         self.assertEqual(code, 0, stderr.getvalue() or stdout.getvalue())
-        sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["output_size"], [360, 640])
+        self.assertFalse(output.with_suffix(".json").exists())
         probe = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=width,height", "-of", "csv=p=0", str(output)],
@@ -256,9 +208,7 @@ class VideoModeTests(unittest.TestCase):
         self.assertTrue(cover.is_file())
         with Image.open(cover) as image:
             self.assertEqual(image.size, (1080, 1920))
-        sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertTrue(sidecar["draft"])
-        self.assertEqual(sidecar["output_size"], [360, 640])
+        self.assertFalse(output.with_suffix(".json").exists())
         probe = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
              "-show_entries", "stream=width,height", "-of", "csv=p=0", str(output)],

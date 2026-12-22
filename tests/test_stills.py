@@ -57,20 +57,13 @@ class GlyphStillTests(unittest.TestCase):
         self.assertEqual(result, 0, stderr.getvalue())
         return stdout.getvalue()
 
-    def test_still_writes_one_frame_and_a_truthful_sidecar(self):
+    def test_still_writes_one_full_resolution_frame(self):
         output = self.root / "still.png"
         self.run_main([str(self.source), "--still", "3", "-o", str(output)])
         with Image.open(output) as image:
             self.assertEqual(image.size, (1080, 1920))
             self.assertGreater(image.convert("L").getextrema()[1], 40)
-        sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["render_kind"], "still")
-        self.assertFalse(sidecar["is_full"])
-        self.assertEqual(sidecar["output"]["kind"], "still")
-        self.assertEqual(sidecar["output"]["frame"], 90)
-        self.assertEqual(sidecar["output"]["width"], 1080)
-        self.assertEqual(sidecar["output"]["height"], 1920)
-        self.assertEqual(sidecar["preset"], None)
+        self.assertFalse(output.with_suffix(".json").exists())
 
     def test_preset_render_is_pixel_identical_to_the_default(self):
         plain = self.root / "plain.png"
@@ -80,24 +73,14 @@ class GlyphStillTests(unittest.TestCase):
             str(self.source), "--preset", "glyph", "--still", "3", "-o", str(preset),
         ])
         self.assertEqual(plain.read_bytes(), preset.read_bytes())
-        sidecar = json.loads(preset.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["preset"], {
-            "preset": "glyph",
-            "file": None,
-            "preset_version": 1,
-            "sha256": file_sha256(ROOT / "presets" / "glyph.json"),
-        })
+        self.assertFalse(preset.with_suffix(".json").exists())
 
-    def test_sheet_is_three_full_frames_and_records_its_frames(self):
+    def test_sheet_is_three_full_frames(self):
         output = self.root / "sheet.png"
         self.run_main([str(self.source), "--sheet", "-o", str(output)])
         with Image.open(output) as image:
             self.assertEqual(image.size, (3240, 1920))
-        sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["render_kind"], "contact_sheet")
-        self.assertEqual(sidecar["output"]["kind"], "contact_sheet")
-        self.assertEqual(sidecar["output"]["frames"], [60, 150, 240])
-        self.assertAlmostEqual(sidecar["output"]["times"][0], 2.0)
+        self.assertFalse(output.with_suffix(".json").exists())
 
     def test_invalid_modes_fail_before_ffmpeg_or_image_loading(self):
         cases = (
@@ -146,26 +129,26 @@ class RevealStillTests(unittest.TestCase):
         with Image.open(output) as image:
             self.assertEqual(image.size, (1080, 1920))
             self.assertGreater(image.convert("L").getextrema()[1], 40)
-        sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["render_kind"], "still")
-        self.assertEqual(sidecar["output"]["frame"], 90)
-        self.assertEqual(sidecar["preset"]["preset"], "reveal")
+        self.assertFalse(output.with_suffix(".json").exists())
 
         clamped = self.root / "clamped.png"
+        reference = self.root / "reference.png"
         self.run_main([
             str(self.source), "--bg", "key", "--frames", "1",
             "--still", "99", "-o", str(clamped),
         ])
-        sidecar = json.loads(clamped.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["output"]["frame"], 0)
+        self.run_main([
+            str(self.source), "--bg", "key", "--frames", "1",
+            "--still", "0", "-o", str(reference),
+        ])
+        self.assertEqual(clamped.read_bytes(), reference.read_bytes())
 
     def test_sheet_and_mode_errors(self):
         output = self.root / "sheet.png"
         self.run_main([str(self.source), "--bg", "key", "--sheet", "-o", str(output)])
         with Image.open(output) as image:
             self.assertEqual(image.size, (3240, 1920))
-        sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
-        self.assertEqual(sidecar["render_kind"], "contact_sheet")
+        self.assertFalse(output.with_suffix(".json").exists())
 
         stderr = io.StringIO()
         with mock.patch.object(reveal_reel, "require_ffmpeg", side_effect=no_ffmpeg), \

@@ -57,18 +57,12 @@ from look import (
 )
 from render_preset import apply_preset
 from studio_common import (
-    CUTOUT_CACHE_VERSION,
     CUTOUT_MODEL_NAME,
-    ENGINE_VERSION,
     FPS,
     H,
-    SAFE_BOTTOM,
-    SAFE_TOP,
     StudioError,
     W,
     CutoutCache,
-    cutout_cache_signature,
-    dependency_versions,
     encode_video,
     file_sha256,
     fit_subject,
@@ -83,7 +77,6 @@ from studio_common import (
     subject_percentiles,
     unique_output_path,
     validate_render_args,
-    write_json_atomic,
     write_png_atomic,
 )
 
@@ -1405,7 +1398,7 @@ def _parse_args(argv):
     parser.add_argument("--guides", action="store_true", help="draw Instagram safe-area guides")
     parser.add_argument("--caption", default="", help="write a caption block beside the MP4")
     parser.add_argument("--overwrite", action="store_true",
-                        help="replace an existing output, sidecar, and caption")
+                        help="replace an existing output and caption")
     parser.add_argument("--draft", action="store_true",
                         help="render a 360x640 draft preview instead of 1080x1920")
     add_look_arguments(parser)
@@ -1471,16 +1464,6 @@ def _validate_local_args(args):
         raise StudioError(f"image not found: {source}")
     args.out = str(output)
     return seed
-
-
-def _look_source(value):
-    """Describe where a look came from without leaking an absolute path."""
-    if not value:
-        return {"preset": None, "file": None}
-    candidate = Path(value)
-    if candidate.suffix.lower() == ".json" or candidate.exists():
-        return {"preset": None, "file": candidate.name}
-    return {"preset": str(value), "file": None}
 
 
 def _parallel_frames(context, frame_count, workers):
@@ -1565,7 +1548,7 @@ def _still_frame_index(seconds_value, frame_count, fps, *, loop):
 
 
 def _write_still_outputs(args, context):
-    """Render the PNG still or three-up sheet and describe it for the sidecar."""
+    """Render the PNG still or three-up sheet."""
     frame_count = context.timing.frame_count
     loop = context.reveal is None
     if args.still is not None:
@@ -1573,13 +1556,7 @@ def _write_still_outputs(args, context):
             args.still, frame_count, context.timing.fps, loop=loop
         )
         write_png_atomic(Image.fromarray(render_frame(index, context)), args.out)
-        return {
-            "kind": "still",
-            "seconds": float(args.still),
-            "frame": index,
-            "width": W,
-            "height": H,
-        }
+        return
 
     times = [context.timing.duration * part for part in (0.2, 0.5, 0.8)]
     indices = [
@@ -1590,271 +1567,20 @@ def _write_still_outputs(args, context):
     for slot, index in enumerate(indices):
         sheet.paste(Image.fromarray(render_frame(index, context)), (slot * W, 0))
     write_png_atomic(sheet, args.out)
-    return {
-        "kind": "contact_sheet",
-        "times": times,
-        "frames": indices,
-        "width": W * len(indices),
-        "height": H,
-    }
 
 
 def _prepare_source(source_path, out, bg, margin, safe_area):
     """Load/cache, orient and fit a source without retaining full-size inputs."""
-    cache_key = None
     if bg == "auto":
         cache = CutoutCache(out.parent / "cut_cache")
-        rgba, cache_key = cache.get_or_create(source_path, _remove_background)
+        rgba, _ = cache.get_or_create(source_path, _remove_background)
     else:
         rgba = load_rgba(source_path)
-    oriented_size = rgba.size
     rgb, mask, placement = fit_subject(rgba, margin=margin, safe_area=safe_area)
     # Key mode never uses the full-canvas alpha mask for normalization.
     if bg != "auto":
         mask = None
-    return rgb, mask, placement, oriented_size, cache_key
-
-
-def _sidecar(source_info, oriented_size, resolution, context, cache_key, crf,
-             requested_frames, look_source=None):
-    descriptor = dict(source_info)
-    # source_descriptor is portable by contract; defensively remove path aliases
-    # so a future implementation cannot leak an absolute local source path.
-    for key in ("path", "absolute_path", "source_path"):
-        descriptor.pop(key, None)
-    descriptor["oriented_size"] = [int(oriented_size[0]), int(oriented_size[1])]
-    normalization = context.normalization
-    look = context.look
-    reveal = context.reveal
-    engine_path = Path(__file__)
-    shared_path = engine_path.with_name("studio_common.py")
-    return {
-        "engine": "ascii_reel",
-        "style": "glyph",
-        "version": ENGINE_VERSION,
-        "engine_version": ENGINE_VERSION,
-        "engine_sha256": file_sha256(engine_path),
-        "shared_sha256": file_sha256(shared_path),
-        "font": dict(context.font) if context.font is not None else None,
-        "source": descriptor,
-        "seed": context.seed,
-        "resolved_seed": context.seed,
-        "seed_use": {
-            "particles": "numpy.default_rng(seed), resolved once",
-            "shimmer": "precomputed seed phases with integer cycles",
-            "grain": "SplitMix64(seed + frame_index), float32 field",
-        },
-        "requested_seconds": resolution["requested_seconds"],
-        "resolved_seconds": resolution["resolved_seconds"],
-        "requested_frames": int(requested_frames),
-        "frames": int(resolution["frames"]),
-        "resolved_frames": resolution["frames"],
-        "is_full": resolution["is_full"],
-        "render_kind": resolution["render_kind"],
-        "fps": context.timing.fps,
-        "width": W,
-        "height": H,
-        "bg": context.settings.bg,
-        "margin": context.settings.margin,
-        "safe_area": context.settings.safe_area,
-        "safe_area_bounds": {
-            "top_fraction": SAFE_TOP,
-            "bottom_fraction": 1.0 - SAFE_BOTTOM,
-            "y0": round(SAFE_TOP * H),
-            "y1": round(SAFE_BOTTOM * H),
-        },
-        "placement": dict(context.settings.placement),
-        "normalization": {
-            "lo": normalization.lo,
-            "hi": normalization.hi,
-            "sample_count": normalization.sample_count,
-            "sample_source": normalization.sample_source,
-            "min": normalization.minimum,
-            "max": normalization.maximum,
-            "mean": normalization.mean,
-            "std": normalization.std,
-        },
-        "cache_key": cache_key,
-        "cache_version": CUTOUT_CACHE_VERSION if cache_key is not None else None,
-        "cache_algorithm_version": (
-            cutout_cache_signature() if cache_key is not None else None
-        ),
-        "crf": int(crf),
-        "dependencies": dependency_versions(),
-        "look": look.as_dict(),
-        "look_source": dict(look_source or {}),
-        "beat": (
-            {
-                "bpm": context.beat.bpm,
-                "beats": context.beat.beats,
-                "beats_per_bar": context.beat.beats_per_bar,
-                "audio": context.beat.audio,
-                "front": look.front,
-                "flash": look.beat_flash,
-            }
-            if context.beat is not None else None
-        ),
-        "depth": (
-            {
-                "focus": context.depth.focus,
-                "strength": context.depth.strength,
-                "motion_cycles": look.depth_cycles,
-                "preprocess": look.depth_preprocess,
-                "defocus": look.depth_defocus,
-                "model": Path(look.depth_model).name if look.depth_model else None,
-                "env": bool(not look.depth_model and os.environ.get(depth_mod.DEPTH_MODEL_ENV)),
-                "cache": context.depth_cache,
-            }
-            if context.depth is not None else None
-        ),
-        "texture": {"mode": look.texture, "amount": look.texture_amount},
-        "print": (
-            {
-                "mode": look.print_mode, "paper": list(look.paper),
-                "ink_order": [list(ink) for ink in look.inks],
-                "inks": [list(ink) for ink in look.inks],
-                "screen_period": look.screen_period,
-                "screen_angles": list(look.screen_angles),
-                "misregistration": look.misregistration,
-                "grain": look.print_grain, "boil": look.print_boil,
-                "edges": look.print_edges,
-                "double_line": look.print_double_line,
-                "gold_leaf": look.gold_leaf,
-                "frame": look.frame,
-                "gold_leaf_seed": (
-                    postfx.gold_leaf_seed(context.seed)
-                    if look.gold_leaf else None
-                ),
-                "gold_leaf_seed_derivation": (
-                    postfx.GOLD_LEAF_SEED_DERIVATION
-                    if look.gold_leaf else None
-                ),
-                "thermal": (
-                    postfx.thermal_record(
-                        W, H, context.seed,
-                        thermal_width=look.thermal_width,
-                        thermal_length=look.thermal_length,
-                        thermal_dither=look.thermal_dither,
-                        thermal_fade=look.thermal_fade,
-                        thermal_stamp=look.thermal_stamp,
-                        boil=look.print_boil,
-                        frame_count=context.timing.frame_count,
-                        fps=context.timing.fps,
-                    )
-                    if look.print_mode == "thermal" else None
-                ),
-            }
-            if (look.print_mode != "off" or look.print_edges
-                or look.print_double_line or look.gold_leaf) else None
-        ),
-        "textmode": (
-            {
-                "mode": look.textmode,
-                "cols": look.textmode_cols,
-                "rows": postfx.textmode_grid(
-                    look.textmode, look.textmode_cols, W, H
-                )[0],
-                "palette": postfx.resolve_textmode_palette(
-                    look.textmode, look.textmode_palette
-                ),
-                "resolution": [W, H],
-                "grid": list(postfx.textmode_grid(
-                    look.textmode, look.textmode_cols, W, H
-                )[1:]),
-            }
-            if look.textmode != "off" else None
-        ),
-        "signal": (
-            {"mode": look.signal, "strength": look.signal_strength}
-            if look.signal != "off" else None
-        ),
-        "glyph_set": {
-            "name": look.glyph_set,
-            "fallback": (
-                context.glyph_pack.fallback
-                if context.glyph_pack is not None else None
-            ),
-            "warning": (
-                context.glyph_pack.warning
-                if context.glyph_pack is not None else None
-            ),
-            "braille_dither": look.braille_dither,
-        },
-        "frame": {
-            "style": look.frame, "plate": look.plate,
-            "typography": look.typography, "cover": look.cover,
-        },
-        "accent": (
-            {
-                "name": look.accent, "seconds": look.accent_seconds,
-                "position": look.accent_position,
-            }
-            if look.accent != "off" else None
-        ),
-        "atmosphere": (
-            atmosphere_mod.describe_atmosphere(context.atmosphere)
-            if context.atmosphere is not None else None
-        ),
-        "palette": context.look.palette or None,
-        "overlay": (
-            {
-                "title": context.overlay.config.title,
-                "end_card": context.overlay.config.end_card,
-                "mantra": list(context.overlay.config.mantra),
-                "hud": context.overlay.config.hud,
-                "guides": context.overlay.config.guides,
-                "caption": bool(context.overlay.config.caption),
-                "caption_path": context.overlay.config.caption_path or None,
-                "title_font": (
-                    overlay_mod.overlay_font_descriptor(context.overlay.title_font)
-                    if context.overlay.title_font is not None else None
-                ),
-                "mantra_font": (
-                    overlay_mod.overlay_font_descriptor(
-                        context.overlay.mantra_font, devanagari=True
-                    )
-                    if context.overlay.mantra_font is not None else None
-                ),
-                "hud_font": (
-                    overlay_mod.overlay_font_descriptor(context.overlay.hud_font)
-                    if context.overlay.hud_font is not None else None
-                ),
-            }
-            if context.overlay is not None else None
-        ),
-        "reveal": {
-            "seconds": reveal.seconds if reveal is not None else 0.0,
-            "focus": list(reveal.focus) if reveal is not None else None,
-            "frames": reveal.frame_count if reveal is not None else 0,
-            "seamless_loop": reveal is None and not (
-                context.overlay is not None
-                and (context.overlay.config.title or context.overlay.config.end_card)
-            ),
-        },
-        "parameters": {
-            "aura_cycles": look.aura_cycles,
-            "shimmer_cycles": SHIMMER_CYCLES,
-            "ember_count": look.spark_count,
-            "ember_travel_cycles": "integer per descriptor",
-            "ember_wobble_cycles": "integer per descriptor",
-            "light_band": "periodized gaussian",
-            "camera": {
-                "mode": look.camera,
-                "zoom": look.zoom,
-                "pan_x": look.pan_x,
-                "pan_y": look.pan_y,
-                "pan_cycles": look.pan_cycles,
-            },
-            "grid": {
-                "cols": context.grid.cols,
-                "rows": context.grid.rows,
-                "cell_width": context.grid.cell_width,
-                "cell_height": context.grid.cell_height,
-            },
-            "focus": None,
-            "levels": None,
-        },
-    }
+    return rgb, mask, placement
 
 
 def _write_cover(context, out: Path, *, overwrite: bool) -> Path | None:
@@ -1989,7 +1715,7 @@ def main(argv=None):
         # Key mode enters through load_rgba; auto mode delegates oriented loading
         # to CutoutCache.  Both paths feed full-resolution RGBA directly to the
         # shared safe-area fit without a duplicate fitted-image cache file.
-        rgb, mask, placement, oriented_size, cache_key = _prepare_source(
+        rgb, mask, placement = _prepare_source(
             args.image, out, args.bg, args.margin, safe_area
         )
         # Hash/decode source metadata before allocating the static render arrays,
@@ -2026,7 +1752,7 @@ def main(argv=None):
             depth_map=depth_map,
             depth_cache=depth_cache,
         )
-        warnings = qa.collect_warnings(
+        for warning in qa.collect_warnings(
             metrics={
                 "mean": context.normalization.mean,
                 "contrast": context.normalization.std,
@@ -2036,8 +1762,7 @@ def main(argv=None):
             font=context.font,
             placement=context.settings.placement,
             preset=preset_source,
-        )
-        for warning in warnings:
+        ):
             print(f"warning: {warning}", flush=True)
         # RenderContext owns a detached source copy and resolved metadata.  Drop
         # all full-canvas/source/cache working references before frame iteration.
@@ -2046,51 +1771,18 @@ def main(argv=None):
         placement = None
 
         if png_mode:
-            still_started = time.perf_counter()
-            still_info = _write_still_outputs(args, context)
-            still_elapsed = time.perf_counter() - still_started
-            still_resolution = dict(resolution)
-            still_resolution["render_kind"] = (
-                "still" if mode == "still" else "contact_sheet"
-            )
-            still_resolution["is_full"] = False
-            sidecar = _sidecar(
-                source_info, oriented_size, still_resolution, context, cache_key,
-                args.crf, args.frames, _look_source(args.look),
-            )
-            sidecar["preset"] = dict(preset_source) if preset_source else None
-            sidecar["warnings"] = warnings
-            sidecar["output"] = still_info
-            sidecar["performance"] = {
-                "render_seconds": round(still_elapsed, 3),
-                "frames_per_second": (
-                    round(1.0 / still_elapsed, 3) if still_elapsed > 0 else None
-                ),
-            }
-            write_json_atomic(out.with_suffix(".json"), sidecar)
+            _write_still_outputs(args, context)
             _write_caption(args, out)
             print("wrote", out)
             return 0
 
-        sidecar = _sidecar(
-            source_info, oriented_size, resolution, context, cache_key, args.crf,
-            args.frames, _look_source(args.look),
-        )
-        sidecar["preset"] = dict(preset_source) if preset_source else None
-        sidecar["warnings"] = warnings
-        sidecar["draft"] = bool(args.draft)
-        if draft_size is not None:
-            sidecar["output_size"] = list(draft_size)
-        performance: dict[str, object] = {}
-        sidecar["performance"] = performance
-
         # The shared encoder owns temporary files, process cleanup, verification
-        # and the transactional MP4/sidecar pair commit.
+        # and transactional replacement of the final MP4.
         output_width, output_height = draft_size or (W, H)
         encode_video(
             out,
             _frame_iterator(
-                context, frame_count, args.preview, performance, prefix=out.stem,
+                context, frame_count, args.preview, prefix=out.stem,
                 draft_size=draft_size, workers=workers,
             ),
             frame_count,
@@ -2100,8 +1792,6 @@ def main(argv=None):
             crf=args.crf,
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
-            sidecar_path=out.with_suffix(".json"),
-            sidecar_data=sidecar,
         )
         _write_caption(args, out)
         _write_cover(context, out, overwrite=bool(args.overwrite))

@@ -20,12 +20,11 @@ One page for future you. Full flag reference: [STUDIO.md](STUDIO.md).
    enables depth with a model path. **Gallery…** browses presets by family/tag,
    previews a still, auditions 6 s, saves the current settings, or imports a preset.
 4. **Review a still first.** `--still 3 -o out/still.png` writes one full-resolution
-   PNG and a sidecar without touching FFmpeg. `--sheet` writes a three-up sheet at
+   PNG without touching FFmpeg. `--sheet` writes a three-up sheet at
    20/50/80 % of the timeline. To compare looks, use
    `python preset_lab.py photo.jpg --preset-sheet all -o out/looks.png`.
 5. **Proof the motion.** Render a six-frame preview:
-   `--frames 6 -o out/smoke.mp4`. The sidecar records `render_kind=preview`.
-   Use `--draft` for a 360×640 quick look.
+   `--frames 6 -o out/smoke.mp4`. Use `--draft` for a 360×640 quick look.
 6. **Render the reel.** `--seconds 6` for a devotional preset, `10` for the
    glyph default (seamless loop), or `7` for line reveal (one-shot). Omit
    `--frames` for the full timeline. Reusing an output path is safe: the studio
@@ -43,9 +42,8 @@ One page for future you. Full flag reference: [STUDIO.md](STUDIO.md).
    small startup window before assignment is accepted); if the cap cannot be
    applied, the item still renders and a `warning: batch CPU cap ...` line is
    recorded in its manifest log and the batch dialog log.
-10. **Reproduce later.** Keep the source photo and `<stem>.json` together. The
-    sidecar records the resolved look, preset hash, seed, depth/texture/beat
-    settings, overlays, dependency versions, and the files' hashes.
+10. **Reproduce later.** Keep the source photo and the exact flags or preset
+    together. The starting config line reports the resolved render settings.
 
 ## Copy-paste defaults
 

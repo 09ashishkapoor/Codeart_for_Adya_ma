@@ -146,7 +146,7 @@ python reveal_reel.py "path/to/photo.jpg" -o "out/reveal.mp4" --bg auto --second
 
 Key options:
 
-- `--seconds` sets the requested duration. At 30 fps, the actual frame count is derived from it and recorded in the sidecar.
+- `--seconds` sets the requested duration. At 30 fps, the actual frame count is derived from it and shown in the starting config line.
 - `--seed` controls render randomness. The same source, options, and seed produce the same animation.
 - `--margin` is the total fractional black air inside the available fit rectangle, split evenly around the subject. It must satisfy `0 <= margin < 1`.
 - `--safe-area on` fits the subject inside the fixed asymmetric social-UI safe rectangle, reserving the top 15% and bottom 20% of the canvas. It is the default. `--safe-area off` fits against the full canvas; the requested margin still applies.
@@ -157,7 +157,7 @@ Key options:
 - `--quote "first line|second line"` adds optional reveal text.
 - `--preset NAME|FILE` applies versioned JSON defaults from `presets/` or a file; explicit flags win.
 - `--workers N` sets how many frames render at once. `0` (the default) picks a conservative count from the CPU count, `1` renders serially. Frames are a pure function of their index and the resolved context, so the encoded video is byte-identical at any worker count; the only cost is memory, roughly 85 MB per extra worker.
-- `--overwrite` replaces the named output, sidecar, and caption. Without it, an existing target gets a unique name.
+- `--overwrite` replaces the named output and caption. Without it, an existing target gets a unique name.
 - `--draft` renders a 360×640 video preview; stills/sheets reject it. Final renders stay 1080×1920.
 - `--still SECONDS` writes one PNG frame instead of a video. `--sheet` writes a three-up contact sheet. Both need a `.png` output and skip FFmpeg.
 
@@ -380,8 +380,7 @@ python ascii_reel.py "photo.jpg" --title "KALI" --end-card "जय माँ" \
 - `--guides` draws the Instagram top-15 %/bottom-20 % boundaries.
 - `--caption TEXT` writes `<output stem>.caption.txt` beside the MP4 with the
   caption, title, mantra, and source name.
-- Overlays are recorded in the sidecar, including the resolved fonts. A title or
-  end card on glyph art makes that clip intentionally non-seamless.
+- A title or end card on glyph art makes that clip intentionally non-seamless.
 
 ```bash
 # no atmosphere at all
@@ -394,8 +393,8 @@ python ascii_reel.py "path/to/photo.jpg" -o "out/warm.mp4" --look warm
 python ascii_reel.py --list-looks
 ```
 
-The sidecar records the resolved `look` block and where it came from (`preset`
-or `file`), so a render stays reproducible without re-reading the flags.
+The resolved look is printed in the starting config line, so a render stays
+reproducible without re-reading the flags.
 
 ### Glyph reveal intro
 
@@ -413,7 +412,6 @@ python ascii_reel.py "path/to/photo.jpg" -o "out/reveal05.mp4" --reveal 0.5 --fo
 - A reveal makes the clip a one-shot: it starts black and ends on the finished glyph art, so
   it no longer returns to the opening frame. Without `--reveal`, glyph art stays a seamless loop.
 - Preview renders use real reveal time, so a clip shorter than the reveal ends mid-reveal.
-- The sidecar records `reveal.seconds`, `reveal.focus`, `reveal.frames`, and `reveal.seamless_loop`.
 
 ### Render presets, stills, and contact sheets
 
@@ -455,8 +453,7 @@ v1 presets remain loadable.
 Unknown keys, wrong value types, a missing `render` object, and a `style` that does not
 match the renderer are errors. A v2 `look` snapshot is expanded to explicit values, so
 future default changes do not alter a shipped preset. An explicit `--look` overrides
-the snapshot. The sidecar records the preset name or file, SHA-256, schema version, and
-resolved look.
+the snapshot. The starting config line reports the preset name or file.
 
 Shipped presets:
 
@@ -508,9 +505,8 @@ through `ascii_reel.py`.
 
 `--still SECONDS` writes one full-resolution PNG instead of a video; `--sheet` writes a
 three-up contact sheet (3240 × 1920) at 20 %, 50 %, and 80 % of the resolved timeline.
-Both bypass FFmpeg, require a `.png` output, reject `--preview`, and write a sidecar
-whose `render_kind` is `still` or `contact_sheet` and whose `output` block records the
-frame or sheet layout. Glyph still times wrap around its seamless loop; when `--reveal`
+Both bypass FFmpeg, require a `.png` output, and reject `--preview`. Glyph still
+times wrap around its seamless loop; when `--reveal`
 makes the clip a one-shot, they clamp to the last frame. Line reveal always clamps.
 `--frames N` retimes the timeline for a still or sheet exactly as it does for a video.
 
@@ -534,25 +530,25 @@ python reveal_reel.py "path/to/photo.jpg" -o "out/reveal_smoke.mp4" --bg key --f
 - **Glyph art** is a seamless loop over its resolved duration, with the endpoint returning to the start. Explicit `--frames N` previews are shortened loop-safe clips, not truncated prefixes of the requested loop. With `--reveal`, the glyph clip becomes a one-shot opening instead (see above).
 - **Line reveal** is a one-shot arc from black to line drawing to colour and finally a completed still. An `--frames N` preview retimes/stretches that one-shot arc over `N / FPS`; custom `--seconds` values stretch the authored 7-second timeline proportionally. It intentionally does not return to the black opening frame.
 
-## Outputs, sidecars, and caches
+## Outputs and caches
 
 With no `-o`, glyph writes `out/reel.mp4` and reveal writes `out/reveal_reel.mp4`. A still defaults to `out/still.png` (reveal: `out/reveal_still.png`) and a sheet to `out/sheet.png` (reveal: `out/reveal_sheet.png`). The output folder's parent must be writable; missing output folders are created.
 
-Outputs are collision-safe by default. If the requested MP4/PNG, its `.json` sidecar, or
-its `.caption.txt` already exists, the renderer appends `_YYYYMMDD-HHMMSS`; a batch queue
+Outputs are collision-safe by default. If the requested MP4/PNG or its
+`.caption.txt` already exists, the renderer appends `_YYYYMMDD-HHMMSS`; a batch queue
 uses `_002`, `_003` for duplicate stems and existing files. The GUI shows the resolved
 name before rendering and has an **Overwrite existing** checkbox. The only way to replace
 a file is `--overwrite` (CLI) or that checkbox (GUI).
 
-`--draft` writes a 360×640 H.264 preview and records `draft`/`output_size` in the
-sidecar; it does not change the final 1080×1920 path. `--cover auto|SECONDS` writes
+`--draft` writes a 360×640 H.264 preview; it does not change the final 1080×1920
+path. `--cover auto|SECONDS` writes
 `<stem>_cover.png` after a successful video, choosing a sharp non-blank sample for
 `auto`. `preset_lab.py --matrix ... --cover` adds a cover still per matrix cell and
 records it in `matrix.json`.
 
-Encoding is transactional: frames go to a temporary MP4 in the destination folder, FFprobe validates the encoded result, and only then does the studio atomically replace the final file. On an encoder, pipe, or validation failure, the command exits nonzero, does not print a success message, preserves a previous final MP4, and does not write a success sidecar.
+Encoding is transactional: frames go to a temporary MP4 in the destination folder, FFprobe validates the encoded result, and only then does the studio atomically replace the final file. On an encoder, pipe, or validation failure, the command exits nonzero, does not print a success message, and preserves a previous final MP4.
 
-After a successful render, a JSON sidecar records the actual output duration/frame count, seed, source identity/hash, composition and encoding settings, the resolved `look`, any `reveal` intro, the render preset when one was used, and engine/dependency versions. Both engines write `<output stem>.json` beside the MP4 (`glyph.mp4` becomes `glyph.json`). Stills and sheets write the same sidecar with `render_kind` set and an `output` block describing the PNG layout. Keep the source image and its sidecar together when reproducing or sharing a render.
+Renders write only the media output (plus captions and covers when requested); no JSON sidecar is written. Keep the source image and the exact flags or preset together when reproducing or sharing a render.
 
 Depth maps are cached in `depth_cache/` beside the output, keyed by source
 content and model-file hash; deleting it only costs one re-estimation. Auto cut
