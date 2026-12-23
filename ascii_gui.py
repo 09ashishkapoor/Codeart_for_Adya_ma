@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QGridLayout,
     QGroupBox, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
-    QScrollArea, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QScrollArea, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
     QSizePolicy,
 )
 from studio_common import StudioError, unique_output_path
@@ -243,6 +243,8 @@ class BatchDialog(QDialog):
         self._queue = queue.Queue()
         self._running = False
         self._close_after_finish = False
+        # Plain int: written by the slider, read by the worker thread.
+        self._cpu_limit = studio_settings.load_settings()["batch_cpu"]
 
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
@@ -264,9 +266,25 @@ class BatchDialog(QDialog):
         form.addRow("Render preset", self.preset_combo)
         form.addRow("Output folder", QLabel(outdir or "(choose in main window)"))
         names = [key.replace("_", " ") for key, value in self._overlay.items() if value]
-        form.addRow("Text & guides", QLabel(", ".join(names) or "none"))
+        form.addRow("Text && guides", QLabel(", ".join(names) or "none"))
         form.addRow("Existing files",
                     QLabel("overwrite" if self._overwrite else "keep (number new files)"))
+        self.cpu_slider = QSlider(Qt.Horizontal)
+        self.cpu_slider.setRange(1, 20)  # steps of 5%
+        self.cpu_slider.setPageStep(2)
+        self.cpu_slider.setValue(round(self._cpu_limit / 5))
+        self.cpu_label = QLabel()
+        self.cpu_label.setMinimumWidth(170)
+        self.cpu_slider.valueChanged.connect(self._set_cpu_limit)
+        cpu_row = QHBoxLayout()
+        cpu_row.addWidget(self.cpu_slider, 1)
+        cpu_row.addWidget(self.cpu_label)
+        form.addRow("CPU limit", cpu_row)
+        if sys.platform != "win32":
+            self.cpu_slider.setEnabled(False)
+            self.cpu_label.setText("Windows only")
+        else:
+            self._show_cpu_limit()
         layout.addLayout(form)
         self.status = QLabel("Add photos, reorder, then Start.")
         layout.addWidget(self.status)
@@ -292,6 +310,25 @@ class BatchDialog(QDialog):
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
         self._timer.start(100)
+
+    def _set_cpu_limit(self, step):
+        self._cpu_limit = step * 5
+        self._show_cpu_limit()
+
+    def _show_cpu_limit(self):
+        if self._cpu_limit >= 100:
+            self.cpu_label.setText("100% · no limit")
+            return
+        cores = (os.cpu_count() or 1) * self._cpu_limit / 100
+        self.cpu_label.setText(f"{self._cpu_limit}% · about {cores:.1f} cores")
+
+    def done(self, result):
+        # Every way of closing ends here; save once rather than on each tick.
+        try:
+            studio_settings.remember_batch_cpu(self._cpu_limit)
+        except StudioError:
+            pass  # a preference that cannot be saved must not block closing
+        super().done(result)
 
     # -- queue editing ------------------------------------------------------
     def _append(self, path):
@@ -356,7 +393,8 @@ class BatchDialog(QDialog):
 
                 records = (self._runner or self._default_runner())(
                     items, manifest_dir=self._outdir, cancel_event=self._cancel,
-                    on_start=on_start, on_finish=on_finish)
+                    on_start=on_start, on_finish=on_finish,
+                    cpu_limit=lambda: self._cpu_limit)
                 self._queue.put(("done", records))
             except Exception as exc:  # GUI boundary
                 self._queue.put(("error", str(exc)))

@@ -23,7 +23,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_missing_file_returns_defaults_without_creating_it(self):
         settings = studio_settings.load_settings(self.path)
-        self.assertEqual(settings, {"version": 1, "out": "", "recent": []})
+        self.assertEqual(settings, {"version": 1, "out": "", "recent": [], "batch_cpu": 30})
         self.assertFalse(self.path.exists())
 
     def test_default_path_uses_home_and_missing_file_is_safe(self):
@@ -37,7 +37,7 @@ class SettingsTests(unittest.TestCase):
                 self.path.write_text(payload, encoding="utf-8")
                 self.assertEqual(
                     studio_settings.load_settings(self.path),
-                    {"version": 1, "out": "", "recent": []},
+                    {"version": 1, "out": "", "recent": [], "batch_cpu": 30},
                 )
 
     def test_bad_field_types_are_sanitized_not_raised(self):
@@ -69,8 +69,17 @@ class SettingsTests(unittest.TestCase):
         )
         self.assertEqual(
             sorted(studio_settings.load_settings(self.path)),
-            ["out", "recent", "version"],
+            ["batch_cpu", "out", "recent", "version"],
         )
+
+    def test_batch_cpu_round_trips_and_rejects_bad_values(self):
+        for value, expected in ((10, 10), (100, 100), (4, 30), (101, 30),
+                                ("10", 30), (True, 30)):
+            with self.subTest(value=value):
+                saved = studio_settings.save_settings({"batch_cpu": value}, self.path)
+                self.assertEqual(saved["batch_cpu"], expected)
+                self.assertEqual(
+                    studio_settings.load_settings(self.path)["batch_cpu"], expected)
 
     def test_save_failure_raises_studio_error(self):
         blocker = self.root / "blocked"

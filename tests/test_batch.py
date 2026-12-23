@@ -323,6 +323,45 @@ class BatchCpuCapWindowsTests(BatchTestCase):
         self.assertFalse(closed)
         self.assertEqual(error, 6)  # ERROR_INVALID_HANDLE: handle was released
 
+    def test_cpu_limit_is_clamped_and_can_be_changed_or_lifted(self):
+        self.assertEqual(batch._cpu_percent(None), 30)
+        self.assertEqual(batch._cpu_percent(lambda: 10), 10)
+        self.assertEqual(batch._cpu_percent(1), 5)
+        self.assertEqual(batch._cpu_percent(250), 100)
+        job = batch._create_capped_job(10)
+        try:
+            self.assertEqual(batch._query_cpu_cap(job), (0x1 | 0x4, 1000))
+            batch._set_job_cpu_cap(job, 60)
+            self.assertEqual(batch._query_cpu_cap(job), (0x1 | 0x4, 6000))
+            batch._set_job_cpu_cap(job, 100)
+            self.assertEqual(batch._query_cpu_cap(job)[0], 0)
+        finally:
+            batch._close_cpu_cap_job(job)
+
+    def test_batch_applies_a_limit_changed_while_an_item_runs(self):
+        output = self.out / "live.mp4"
+        item = batch.BatchItem(
+            image=self.root / "a.jpg", output=output,
+            command=(PYTHON, "-c",
+                     "import time; from pathlib import Path; time.sleep(1.0); "
+                     f"p = Path({str(output)!r}); p.parent.mkdir(exist_ok=True); "
+                     "p.write_bytes(b'x')"),
+            style="glyph", seconds=1.0,
+        )
+        calls = []
+
+        def limit():
+            calls.append(None)
+            return 10 if len(calls) < 3 else 50
+
+        with mock.patch.object(batch, "_set_job_cpu_cap",
+                               wraps=batch._set_job_cpu_cap) as set_cap:
+            records = batch.run_batch(
+                [item], manifest_dir=self.out, cpu_limit=limit)
+
+        self.assertEqual(records[0]["status"], "ok")
+        self.assertEqual([call.args[1] for call in set_cap.call_args_list], [10, 50])
+
     def test_batch_assigns_child_and_grandchild_and_closes_job(self):
         output = self.out / "probe.mp4"
         pids_file = self.root / "pids.json"

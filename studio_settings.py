@@ -17,10 +17,12 @@ from studio_common import StudioError, write_json_atomic
 SETTINGS_VERSION = 1
 SETTINGS_NAME = ".ascii_reel_studio.json"
 MAX_RECENT = 12
+DEFAULT_BATCH_CPU = 30
 
 
 def _defaults():
-    return {"version": SETTINGS_VERSION, "out": "", "recent": []}
+    return {"version": SETTINGS_VERSION, "out": "", "recent": [],
+            "batch_cpu": DEFAULT_BATCH_CPU}
 
 
 def _path(path=None):
@@ -62,6 +64,9 @@ def _sanitize(raw):
     recent = raw.get("recent")
     if isinstance(recent, (list, tuple)):
         settings["recent"] = _clean_recent(recent)
+    cpu = raw.get("batch_cpu")
+    if isinstance(cpu, int) and not isinstance(cpu, bool) and 5 <= cpu <= 100:
+        settings["batch_cpu"] = cpu
     return settings
 
 
@@ -100,6 +105,13 @@ def remember_image(path):
     return save_settings(settings)
 
 
+def remember_batch_cpu(percent):
+    """Remember the batch CPU limit and return the saved settings."""
+    settings = load_settings()
+    settings["batch_cpu"] = int(percent)
+    return save_settings(settings)
+
+
 def recent_images():
     """Return the remembered source images, newest first."""
     return list(load_settings()["recent"])
@@ -107,5 +119,5 @@ def recent_images():
 
 __all__ = [
     "MAX_RECENT", "SETTINGS_NAME", "SETTINGS_VERSION", "load_settings",
-    "recent_images", "remember_image", "remember_out", "save_settings",
+    "recent_images", "remember_batch_cpu", "remember_image", "remember_out", "save_settings",
 ]

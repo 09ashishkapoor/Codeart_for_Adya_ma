@@ -27,8 +27,10 @@ MANIFEST_JSON = "manifest.json"
 MANIFEST_CSV = "manifest.csv"
 
 # Batch-only ceiling: the renderer and every descendant (ffmpeg) share a
-# Windows Job Object hard cap of this percentage of total machine CPU.
+# Windows Job Object hard cap of this percentage of total machine CPU.  This is
+# the default; callers may pass their own limit, and 100 means uncapped.
 BATCH_CPU_LIMIT_PERCENT = 30
+MIN_CPU_LIMIT_PERCENT = 5
 CPU_CAP_WARNING_PREFIX = "warning: batch CPU cap"
 
 # JobObjectCpuRateControlInformation (15): ControlFlags ENABLE|HARD_CAP and
@@ -60,7 +62,7 @@ class BatchItem:
 
 
 def run_batch(items, *, manifest_dir, cancel_event=None, on_start=None,
-              on_finish=None, popen_kwargs=None, terminate=None):
+              on_finish=None, popen_kwargs=None, terminate=None, cpu_limit=None):
     """Run ``items`` sequentially, returning one record per item.
 
     ``on_start(index, item)`` fires before a process is spawned and
@@ -69,6 +71,9 @@ def run_batch(items, *, manifest_dir, cancel_event=None, on_start=None,
     process tree is terminated and the remaining items are recorded as
     ``skipped``.  ``manifest.json`` and ``manifest.csv`` are always written to
     ``manifest_dir``, even when an item or callback raises.
+
+    ``cpu_limit`` is a percentage of total machine CPU, or a callable returning
+    one; a callable is re-read while rendering, so the limit can change live.
     """
 
     import ascii_gui  # lazy: ascii_gui imports batch inside its dialog opener
@@ -89,7 +94,8 @@ def run_batch(items, *, manifest_dir, cancel_event=None, on_start=None,
             else:
                 if on_start is not None:
                     on_start(index, item)
-                record = _run_item(index, item, cancel_event, spawn_kwargs, terminate)
+                record = _run_item(
+                    index, item, cancel_event, spawn_kwargs, terminate, cpu_limit)
             records.append(record)
             if on_finish is not None:
                 on_finish(index, record)
@@ -190,8 +196,34 @@ def _win32_job_api():
     return _WIN32_JOB_API
 
 
+def _cpu_percent(cpu_limit):
+    """Resolve a limit (number, callable or None) to a whole percentage."""
+    value = cpu_limit() if callable(cpu_limit) else cpu_limit
+    if value is None:
+        return BATCH_CPU_LIMIT_PERCENT
+    return max(MIN_CPU_LIMIT_PERCENT, min(100, int(value)))
+
+
+def _set_job_cpu_cap(job, percent):
+    """Hard-cap ``job`` to ``percent`` of the machine; 100 lifts the cap."""
+    api = _win32_job_api()
+    ctypes = api["ctypes"]
+    info = api["info"]()
+    if percent < 100:
+        info.ControlFlags = (
+            _JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+            | _JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+        )
+        info.CpuRate = int(percent) * 100
+    if not api["kernel32"].SetInformationJobObject(
+        job, _JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS,
+        ctypes.byref(info), ctypes.sizeof(info),
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _create_capped_job(percent=BATCH_CPU_LIMIT_PERCENT):
-    """Create a Job Object whose hard CPU-rate cap is ``percent`` of the machine."""
+    """Create a Job Object limited to ``percent`` of the machine."""
     api = _win32_job_api()
     ctypes = api["ctypes"]
     kernel32 = api["kernel32"]
@@ -199,17 +231,8 @@ def _create_capped_job(percent=BATCH_CPU_LIMIT_PERCENT):
     if not handle:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        info = api["info"]()
-        info.ControlFlags = (
-            _JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
-            | _JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
-        )
-        info.CpuRate = int(percent) * 100
-        if not kernel32.SetInformationJobObject(
-            handle, _JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS,
-            ctypes.byref(info), ctypes.sizeof(info),
-        ):
-            raise ctypes.WinError(ctypes.get_last_error())
+        if percent < 100:  # a new job is already uncapped
+            _set_job_cpu_cap(handle, percent)
     except BaseException:
         kernel32.CloseHandle(handle)
         raise
@@ -256,7 +279,7 @@ def _close_cpu_cap_job(handle):
         pass
 
 
-def _apply_batch_cpu_cap(proc, *, platform=None):
+def _apply_batch_cpu_cap(proc, *, platform=None, percent=BATCH_CPU_LIMIT_PERCENT):
     """Attach a freshly spawned renderer to a hard-capped job object.
 
     Returns ``(job_handle, warning)``.  Non-Windows is a no-op ``(None, None)``.
@@ -270,10 +293,10 @@ def _apply_batch_cpu_cap(proc, *, platform=None):
     if platform != "win32":
         return None, None
     try:
-        job = _create_capped_job()
+        job = _create_capped_job(percent)
     except Exception as exc:
         return None, (
-            f"{CPU_CAP_WARNING_PREFIX} {BATCH_CPU_LIMIT_PERCENT}% was not applied: "
+            f"{CPU_CAP_WARNING_PREFIX} {percent}% was not applied: "
             f"could not create job object: {_format_error(exc)}"
         )
     try:
@@ -281,13 +304,13 @@ def _apply_batch_cpu_cap(proc, *, platform=None):
     except Exception as exc:
         _close_cpu_cap_job(job)
         return None, (
-            f"{CPU_CAP_WARNING_PREFIX} {BATCH_CPU_LIMIT_PERCENT}% was not applied: "
+            f"{CPU_CAP_WARNING_PREFIX} {percent}% was not applied: "
             f"could not assign renderer: {_format_error(exc)}"
         )
     return job, None
 
 
-def _run_item(index, item, cancel_event, spawn_kwargs, terminate):
+def _run_item(index, item, cancel_event, spawn_kwargs, terminate, cpu_limit=None):
     """Spawn one renderer, poll for cancellation, and classify the outcome."""
     started = time.monotonic()
     tail = deque(maxlen=LOG_TAIL_LINES)
@@ -308,7 +331,8 @@ def _run_item(index, item, cancel_event, spawn_kwargs, terminate):
             tail.append(f"could not start renderer: {error}")
 
     if proc is not None:
-        job, warning = _apply_batch_cpu_cap(proc)
+        percent = _cpu_percent(cpu_limit)
+        job, warning = _apply_batch_cpu_cap(proc, percent=percent)
         if warning:
             warnings.append(warning)
         try:
@@ -325,6 +349,15 @@ def _run_item(index, item, cancel_event, spawn_kwargs, terminate):
                         except Exception as exc:
                             error = " ".join(str(exc).split()) or exc.__class__.__name__
                         break
+                    wanted = _cpu_percent(cpu_limit)
+                    if job and wanted != percent:
+                        percent = wanted
+                        try:
+                            _set_job_cpu_cap(job, percent)
+                        except Exception as exc:
+                            warnings.append(
+                                f"{CPU_CAP_WARNING_PREFIX} {percent}% was not "
+                                f"applied: {_format_error(exc)}")
                     cancel_event.wait(CANCEL_POLL_SECONDS)
             finally:
                 reader.join(timeout=2.0)
