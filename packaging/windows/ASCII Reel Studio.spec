@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller onedir specification for ASCII Reel Studio."""
 
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
@@ -45,7 +46,10 @@ for distribution in (
     "pooch",
     "tqdm",
 ):
-    datas += copy_metadata(distribution)
+    try:
+        datas += copy_metadata(distribution)
+    except PackageNotFoundError:
+        pass  # rembg releases differ in which of these they depend on
 
 hiddenimports = [
     "ascii_reel",

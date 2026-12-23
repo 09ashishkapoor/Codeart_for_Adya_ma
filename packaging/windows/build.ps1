@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    # Python that has requirements-build.txt installed; default: py -3.
+    [string]$Python = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,10 +13,13 @@ $distApp = Join-Path $distRoot "ASCII Reel Studio"
 $workPath = Join-Path $root "build\pyinstaller"
 $specPath = Join-Path $PSScriptRoot "ASCII Reel Studio.spec"
 $issPath = Join-Path $PSScriptRoot "installer.iss"
-$installerPath = Join-Path $distRoot "installer\ASCII-Reel-Studio-Setup-1.0.0.exe"
+$version = [regex]::Match((Get-Content -Raw $issPath), '#define MyAppVersion "([^"]+)"').Groups[1].Value
+if (-not $version) { throw "MyAppVersion not found in $issPath" }
+$installerPath = Join-Path $distRoot "installer\ASCII-Reel-Studio-Setup-$version.exe"
+if ($Python) { $pythonExe = $Python; $pythonArgs = @() } else { $pythonExe = "py"; $pythonArgs = @("-3") }
 
 Write-Host "Checking build dependencies..."
-& py -3 -c "import PyInstaller, PySide6, numpy, PIL, cv2, rembg, onnxruntime"
+& $pythonExe @pythonArgs -c "import PyInstaller, PySide6, numpy, PIL, cv2, rembg, onnxruntime"
 if ($LASTEXITCODE -ne 0) {
     throw "Build dependencies are missing. Run: py -3 -m pip install -r packaging\windows\requirements-build.txt"
 }
@@ -31,7 +36,7 @@ foreach ($target in @($distApp, $workPath)) {
 New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 
 Write-Host "Building the onedir application..."
-& py -3 -m PyInstaller --noconfirm --clean --distpath $distRoot --workpath $workPath $specPath
+& $pythonExe @pythonArgs -m PyInstaller --noconfirm --clean --distpath $distRoot --workpath $workPath $specPath
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed."
 }

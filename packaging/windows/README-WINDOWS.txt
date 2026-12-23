@@ -1,4 +1,4 @@
-ASCII Reel Studio 1.0.0 — Windows
+ASCII Reel Studio 1.1.0 - Windows
 =================================
 
 Launch "ASCII Reel Studio" from the Start menu or desktop shortcut.
@@ -15,14 +15,14 @@ encoder. Check from a new terminal:
     ffprobe -version
     ffmpeg -hide_banner -encoders
 
-Auto cut and depth
-------------------
-Background removal (Auto cut) needs a u2net model. The first render downloads
+Cut out and depth
+-----------------
+Background removal (Cut out) needs a u2net model. The first render downloads
 it once (about 168 MB) to:
 
     %USERPROFILE%\.rembg\models\u2net\u2net.onnx
 
-Use Black key for a photo that already has a black background. A depth model
+Use Keep photo for a photo that already has a black background. A depth model
 is included when one was present in the build's models folder; otherwise
 choose your own ONNX model under Glyph FX.
 
