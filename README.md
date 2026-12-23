@@ -12,19 +12,19 @@ It is built with Python, PySide6 (Qt), NumPy, Pillow, OpenCV, and FFmpeg.
 
 ## Download for Windows
 
-**[Download ASCII Reel Studio v1.0.0](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/download/v1.0.0/ASCII-Reel-Studio-Setup-1.0.0.exe)** ·
-[Release notes](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/tag/v1.0.0)
+**[Download ASCII Reel Studio v1.1.0](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/download/v1.1.0/ASCII-Reel-Studio-Setup-1.1.0.exe)** ·
+[Release notes](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/tag/v1.1.0)
 
 - Windows 10/11, 64-bit. Installs for the current user; no administrator rights
   or separate Python installation are required.
 - FFmpeg and FFprobe must already be on `PATH`, with the `libx264` encoder
   available. FFmpeg is not bundled.
-- Includes the Python 3.11 runtime, PySide6, rendering libraries, presets, and
+- Includes the Python 3.12 runtime, PySide6, rendering libraries, presets, and
   the depth model.
 - Cut out downloads its u2net model on first use; use **Keep photo** for photos
   that are already on a black background.
-- Installer size: 229.6 MB. SHA-256:
-  `75B983D1D80DC46C4A72E9CCF11C9439F55C32C6749931434D4F42605E269EF9`
+- Installer size: 229.3 MB. SHA-256:
+  `BD5ADF07D66EC001A76470610CA1E1EEE27BA9419C03D5888434C491A50230E7`
 
 ## Features
 
