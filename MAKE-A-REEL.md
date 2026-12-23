@@ -4,21 +4,15 @@ One page for future you. Full flag reference: [STUDIO.md](STUDIO.md).
 
 1. **Set up once.** Python 3.10+, FFmpeg with libx264, then
    `python -m pip install -r requirements.txt`. Add
-   `requirements-optional.txt` only for Auto cut, audio beats, or depth.
+   `requirements-optional.txt` only for Cut out, audio beats, or depth.
 2. **Pick one photo.** Black background → `--bg key`; ordinary photo → `--bg auto`
    (needs rembg on the first run).
 3. **Pick an identity.** Glyph art loops; line reveal is a one-shot arc.
    Glyph defaults to braille 7×12 for face detail; add `--mode ramp` for ASCII
-   characters. Render presets: `glyph`, `temple`, `engraving`, `neon`, `reveal`,
-   plus the devotional pack `kali-yantra`, `sindoor-night`, `cremation-ash`,
-   `marigold-dawn`, `copper-plate`; print/signal: `riso-kali`, `xerox`,
-   `newsprint`, `blueprint`, `vhs-darshan`, `phosphor`; glyph/frame/motion:
-   `shade-soft`, `block-poster`, `tarot-ink`, `film-strip`, `darshan-open`,
-   `signal-cut`, `ash-close`. Looks: `default`, `temple`, `engraving`, `beat`,
-   `neon`, `warm`, `cool`, `mono`, `glowless`.
-   In the GUI, the **Glyph FX** block under the preview switches braille/ramp and
-   enables depth with a model path. **Gallery…** browses presets by family/tag,
-   previews a still, auditions 6 s, saves the current settings, or imports a preset.
+   characters. Strong first choices: `living-color`, `sacred-script`, `blood-moon`,
+   `ink-scroll`, `marigold-poster`. The full list is in [STUDIO.md](STUDIO.md).
+   In the GUI, load a photo and every look appears on it in the gallery; click one
+   to preview it. **Instagram zones** shades the areas Instagram covers.
 4. **Review a still first.** `--still 3 -o out/still.png` writes one full-resolution
    PNG without touching FFmpeg. `--sheet` writes a three-up sheet at
    20/50/80 % of the timeline. To compare looks, use
@@ -57,8 +51,8 @@ python ascii_reel.py "photo.jpg" --bg auto --depth on \
   --depth-model models/depth_anything_v2_small.onnx \
   --depth-strength 0.25 --depth-focus 0.4 -o "out/depth.mp4"
 
-# engraving still for review
-python ascii_reel.py "photo.jpg" --preset engraving --still 3 -o "out/engraving.png"
+# etched still for review
+python ascii_reel.py "photo.jpg" --preset copper-plate --still 3 -o "out/copper.png"
 
 # compare six devotional looks before committing
 python preset_lab.py "photo.jpg" --preset-sheet all -o "out/looks.png"
@@ -71,7 +65,7 @@ python ascii_reel.py "photo.jpg" --preset riso-kali --seconds 6 -o "out/riso.mp4
 python ascii_reel.py "photo.jpg" --preset vhs-darshan --seconds 6 -o "out/vhs.mp4"
 
 # glyph pack / frame / motion
-python ascii_reel.py "photo.jpg" --preset shade-soft --still 3 -o "out/shade.png"
+python ascii_reel.py "photo.jpg" --preset sacred-script --still 3 -o "out/script.png"
 python ascii_reel.py "photo.jpg" --preset tarot-ink --still 3 -o "out/tarot.png"
 python ascii_reel.py "photo.jpg" --preset darshan-open --draft -o "out/open.mp4"
 

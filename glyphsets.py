@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from studio_common import StudioError
+from studio_common import StudioError, load_font
 
 
 GLYPH_SETS = (
@@ -32,6 +32,7 @@ GLYPH_SETS = (
     "dense",
     "runes",
     "devanagari",
+    "mantra",
     "custom",
 )
 
@@ -54,6 +55,22 @@ _RAMPS = {
     "runes": " ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛞᛟ",
     "devanagari": " अआइईउऊऋएऐओऔकखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह",
 }
+
+#: Syllables of "जय माँ काली ॐ".  This set is laid out in reading order across
+#: each row instead of by density, so the words can actually be read.
+MANTRA = (" ", "ज", "य", "माँ", "का", "ली", "ॐ")
+
+#: The studio's monospace font has no glyphs for these scripts.
+SCRIPT_FONTS = {
+    "devanagari": ("Nirmala.ttc", "Nirmala.ttf", "NotoSansDevanagari-Regular.ttf",
+                   "Kohinoor.ttc", "mangal.ttf"),
+    "runes": ("seguihis.ttf", "seguisym.ttf", "NotoSansRunic-Regular.ttf",
+              "DejaVuSans.ttf"),
+}
+SCRIPT_FONTS["mantra"] = SCRIPT_FONTS["devanagari"]
+
+#: Alphabets have no natural dark-to-light order; sort them by drawn ink.
+_SORT_BY_INK = {"runes", "devanagari"}
 
 _MAX_CELL = 8192
 
@@ -130,6 +147,15 @@ def _font_coverage(font) -> frozenset[int] | None:
     if not cmap:
         return None
     return frozenset(cmap)
+
+
+def script_font(name, cell_width, cell_height, default):
+    """Return a font that covers ``name``'s script, sized to fill one cell."""
+    names = SCRIPT_FONTS.get(name)
+    if names is None:
+        return default
+    size = max(6, round(min(cell_width * 1.12, cell_height * 0.95)))
+    return load_font(names, size)
 
 
 def _readonly(array: np.ndarray) -> np.ndarray:
@@ -290,13 +316,17 @@ def _font_pack(
     atlas = np.empty((ramp_count + len(EDGE_CHARS), cell_height, cell_width), dtype=np.float32)
     missing: list[str] = []
     coverage = _font_coverage(font)
+    # Without fontTools a missing character still draws ink: the font's
+    # "no glyph" box.  U+FFFF is never assigned, so it always draws that box.
+    notdef = _render_text(font, "\uffff", cell_width, cell_height)
 
     def renders(char: str, tile: np.ndarray) -> bool:
         if char == " ":
             return True
-        if coverage is not None and ord(char) not in coverage:
+        if coverage is not None and any(ord(part) not in coverage for part in char):
             return False
-        return bool(np.any(tile))
+        return bool(np.any(tile)) and not (
+            char != "█" and np.any(notdef) and np.array_equal(tile, notdef))
 
     for index, char in enumerate(glyphs):
         tile = _render_text(font, char, cell_width, cell_height)
@@ -308,6 +338,11 @@ def _font_pack(
                 )
             missing.append(char)
         atlas[index] = tile
+
+    if name in _SORT_BY_INK:
+        order = np.argsort(atlas[:ramp_count].mean(axis=(1, 2)), kind="stable")
+        atlas[:ramp_count] = atlas[order]
+        glyphs = tuple(glyphs[index] for index in order)
 
     for offset, char in enumerate(EDGE_CHARS):
         tile = _render_text(font, char, cell_width, cell_height)
@@ -375,7 +410,7 @@ def build_glyph_pack(
     if name == "custom":
         glyphs = _read_custom(custom_path)
     else:
-        glyphs = tuple(_RAMPS[name])
+        glyphs = MANTRA if name == "mantra" else tuple(_RAMPS[name])
 
     return _font_pack(
         name,

@@ -79,7 +79,7 @@ python -c "import numpy, PIL, cv2, PySide6; print('Python dependencies OK')"
 `requirements-optional.txt` contains three independent optional features; none is
 required to launch the studio or render glyph/line defaults:
 
-- **rembg** for Auto cut (`--bg auto`).
+- **rembg** for Cut out (`--bg auto`).
 - **librosa** for `--audio FILE` beat detection (glyph, with `--reveal`).
 - **onnxruntime** for `--depth on`; you still supply a Depth Anything/MiDaS ONNX
   model. The studio never downloads a depth model.
@@ -90,7 +90,7 @@ python -m pip install -r requirements-optional.txt
 
 The first `--bg auto` render without a usable cached cutout downloads the default **u2net** model. That first run needs internet access, enough disk space, and possibly several minutes. Model files are cached outside the repository: current rembg versions, including 2.0.87 here, use `~/.rembg/models/u2net/u2net.onnx` (`%USERPROFILE%\.rembg\models\u2net\u2net.onnx` on Windows); older versions or configurations may use `~/.u2net`.
 
-For an offline first run, use `--bg key` with a photo that already has a black background. A missing `rembg` package or failed model download does not affect Black key rendering or GUI startup.
+For an offline first run, use `--bg key` with a photo that already has a black background. A missing `rembg` package or failed model download does not affect Keep photo rendering or GUI startup.
 
 ## Launch the GUI
 
@@ -109,7 +109,7 @@ On any supported desktop platform, you can also launch from the activated enviro
 python ascii_gui.py
 ```
 
-Choose a source image and output folder, select **Black key** or **Auto cut**, pick **Glyph art** or **Line reveal**, set the duration and reveal focus, then press **Render reel**. Use Black key for photos already isolated on black; Auto cut is usually better for ordinary light-background photos but needs the optional package and first-run model download.
+Choose a source image and output folder, select **Keep photo** or **Cut out**, pick **Glyph art** or **Line reveal**, set the duration and reveal focus, then press **Render reel**. Use Keep photo for photos already isolated on black; Cut out is usually better for ordinary light-background photos but needs the optional package and first-run model download.
 
 **Glyph FX** (glyph only, under the preview) controls the glyph language and depth:
 
@@ -206,11 +206,16 @@ Line reveal keeps its own photo-derived palette; these flags apply to Glyph art 
 | `--texture MODE` | `ramp` | `ramp`, `hatch`, `dither`, `stipple`, `glyph+hatch` |
 | `--texture-amount F` | `1` | texture blend amount, 0–2 |
 | `--mode ramp\|braille` | `braille` | 2×4 braille subcells (default) or ASCII ramp |
-| `--silhouette F` | `1` | cutout-boundary outline gain (Auto cut only) |
+| `--silhouette F` | `1` | cutout-boundary outline gain (Cut out only) |
 | `--variation F` | `1` | stable hashed per-cell glyph variation, 0–1 |
 | `--contrast F` | `1` | local contrast (CLAHE) blend, 0–1 |
 | `--saturation F` | `1.35` | colour saturation gain; 0 = monochrome |
-| `--duotone NAME` | `off` | map glyph colour to `sindoor`, `ash`, `copper`, `gold`, or `cyan` |
+| `--duotone NAME` | `off` | map glyph colour to `sindoor`, `ash`, `copper`, `gold`, `cyan`, `temple-gold`, `blood-gold`, `bone`, `indigo`, or `jade` |
+| `--framing MODE` | `safe` | `fill` frames the subject large and ignores `--margin` and `--safe-area` |
+| `--lift F` | `0` | open the subject's shadows so dark stone is not lost, 0..1 |
+| `--underlay F` | `0` | dim photo behind the glyphs, 0..1 |
+| `--tone-invert MODE` | `off` | negative subject tone, for dark ink on paper (`--print ink`) |
+| `--glyph-lock MODE` | `off` | `on` pins glyphs to the subject while the camera moves; smoother and about half the file size |
 | `--cell-width PX` | `7` | glyph cell width, 5–16 |
 | `--cell-height PX` | `12` | glyph cell height, 5–16 |
 | `--look NAME\|FILE` | — | built-in preset or a saved look JSON |
@@ -227,7 +232,7 @@ Line reveal keeps its own photo-derived palette; these flags apply to Glyph art 
 | `--print-background F` | `0.02` | luminance treated as paper background, 0–0.5 |
 | `--signal MODE` | `off` | `scanlines`, `vhs`, or `phosphor` |
 | `--signal-strength F` | `1` | signal gain, 0–2 |
-| `--glyph-set NAME` | `braille` | `sextant`, `blocks`, `shade`, `dense`, `runes`, `devanagari`, `custom` |
+| `--glyph-set NAME` | `braille` | `sextant`, `blocks`, `shade`, `dense`, `runes`, `devanagari`, `mantra`, `custom` |
 | `--custom-charset FILE` | — | custom glyph ramp, dark to light |
 | `--braille-dither F` | `0` | Bayer jitter around the braille tone cut-off, 0–1 |
 | `--glyph-edges F` | `1` | directional edge glyphs for glyph packs, 0–1 |
@@ -296,7 +301,7 @@ python ascii_reel.py "photo.jpg" --bg auto --cell-width 10 --cell-height 9 \
 ```
 
 - **Silhouette** uses the Auto-cut matte to choose `| - / \ _` on the subject
-  boundary with seeded 12 % dropout. It needs `--bg auto`; Black key has no matte.
+  boundary with seeded 12 % dropout. It needs `--bg auto`; Keep photo has no matte.
 - **Variation** is a fixed per-cell hash offset, so it breaks glyph banding
   without adding flicker.
 - **Contrast** is a CLAHE blend on cell luminance; it is gated so empty black
@@ -455,31 +460,26 @@ match the renderer are errors. A v2 `look` snapshot is expanded to explicit valu
 future default changes do not alter a shipped preset. An explicit `--look` overrides
 the snapshot. The starting config line reports the preset name or file.
 
-Shipped presets:
+Shipped looks, by the filter chip that shows them in the GUI:
 
-- `presets/glyph.json` — current glyph defaults; renders pixel-identical to no preset.
-- `presets/reveal.json` — current line-reveal defaults.
-- `presets/temple.json` — sindoor palette, god rays, smoke, petals, mandala, 66 bpm.
-- `presets/engraving.json` — hatch texture, ash palette, still camera.
-- `presets/neon.json` — cyan/magenta neon identity with cool bloom.
-- `presets/kali-yantra.json` — sindoor mandala, slow breath, gold sparks.
-- `presets/sindoor-night.json` — close sindoor portrait, smoke, high vignette.
-- `presets/cremation-ash.json` — ash duotone, heavy smoke, embers, still camera.
-- `presets/marigold-dawn.json` — marigold petals, soft rays, 72 bpm breath.
-- `presets/copper-plate.json` — copper hatch/etching, still camera, heavier grain.
-- `presets/riso-kali.json`, `xerox.json`, `newsprint.json`, `blueprint.json` —
-  print/paper identities.
-- `presets/vhs-darshan.json`, `phosphor.json` — signal identities.
-- `presets/shade-soft.json`, `block-poster.json` — glyph packs.
-- `presets/tarot-ink.json`, `film-strip.json` — frames and typography.
-- `presets/darshan-open.json`, `signal-cut.json`, `ash-close.json` — motion accents.
+- **Best**: `living-color`, `sacred-script`, `blood-moon`, `temple-glow`, `bone-white`, `midnight-blue`, `ink-scroll`, `sindoor-press`, `marigold-poster`, `red-poster`.
+- **Devotional**: `sacred-script` (written in जय माँ काली ॐ), `blood-moon`, `temple-glow`, `ember-braille`, `marigold-rain`, `kali-yantra`, `sindoor-night`, `marigold-dawn`, `temple`, `kalighat`.
+- **Colour**: `living-color`, `midnight-blue`, `neon`.
+- **Mono**: `bone-white`, `rune-stone`, `copper-plate`.
+- **Paper**: `ink-scroll`, `script-scroll`, `sindoor-press`, `indigo-press`, `marigold-poster`, `red-poster`, `riso-kali`, `xerox`, `newsprint`, `blueprint`, `tarot-ink`.
+- **Screen**: `jade-terminal`, `phosphor`, `vhs-darshan`.
+- **Motion**: `aarti`, `parikrama`, `darshan-open`, `signal-cut`.
+- `reveal` holds the line-reveal defaults.
+
+Looks that did not hold up on a phone live in `presets/retired/`.
+They are no longer listed, but `--preset teletext` and similar commands still work.
 
 ```bash
-python ascii_reel.py "path/to/photo.jpg" --preset glyph -o "out/reel.mp4"
+python ascii_reel.py "path/to/photo.jpg" --preset living-color -o "out/reel.mp4"
 python ascii_reel.py "path/to/photo.jpg" --preset kali-yantra --seconds 6 -o "out/kali.mp4"
 python reveal_reel.py "path/to/photo.jpg" --preset reveal -o "out/reveal.mp4"
 python ascii_reel.py "path/to/photo.jpg" --preset riso-kali --seconds 6 -o "out/riso.mp4"
-python ascii_reel.py "path/to/photo.jpg" --preset shade-soft --still 3 -o "out/shade.png"
+python ascii_reel.py "path/to/photo.jpg" --preset sacred-script --still 3 -o "out/script.png"
 ```
 
 ### Preset audition sheets and matrices
@@ -497,11 +497,10 @@ python preset_lab.py "photo1.jpg" "photo2.jpg" --matrix "out/matrix" --presets k
 `--preset-sheet all` includes every glyph-style preset. `--overwrite` replaces the sheet
 path; otherwise the sheet gets the same timestamped collision suffix as a render.
 
-In the GUI, **Gallery…** opens the preset browser: filter by family or tag, select a
-preset, **Render preview** for a still, **Audition 6 s** to hand it to the main render
-path, **Apply to main**, **Save current…** (writes a v2 snapshot), or **Import…**
-(copies and validates a preset). The gallery is a thin wrapper; rendering still runs
-through `ascii_reel.py`.
+In the GUI, the look gallery renders every look on your own photo in the background.
+Click a card to see it at once, followed by a full-size still.
+**Render 6 s test** makes a short clip, **Save as my look…** stores the look on screen, and **Import…** copies and validates a preset file.
+**Instagram zones** shades where Instagram draws its own interface; it is a preview aid only.
 
 `--still SECONDS` writes one full-resolution PNG instead of a video; `--sheet` writes a
 three-up contact sheet (3240 × 1920) at 20 %, 50 %, and 80 % of the resolved timeline.
@@ -551,7 +550,7 @@ Encoding is transactional: frames go to a temporary MP4 in the destination folde
 Renders write only the media output (plus captions and covers when requested); no JSON sidecar is written. Keep the source image and the exact flags or preset together when reproducing or sharing a render.
 
 Depth maps are cached in `depth_cache/` beside the output, keyed by source
-content and model-file hash; deleting it only costs one re-estimation. Auto cut
+content and model-file hash; deleting it only costs one re-estimation. Cut out
 caches are stored in `cut_cache/` beside the output. Cache entries are content-addressed using source content plus the cutout algorithm/model version, so changed sources do not reuse a stale subject. Deleting `cut_cache/` is safe and forces cutouts to be regenerated. The separate u2net model cache remains in the user's profile.
 
 The repository ignores `out/`, cutout caches, transactional temporary MP4s, and test output. Prefer `out/` for local renders so generated media stays out of version control.
@@ -570,8 +569,8 @@ Expected setup and input failures are reported concisely and return a nonzero ex
 | Launcher reports NumPy, Pillow, OpenCV, or PySide6 missing | Activate the environment and run `python -m pip install -r requirements.txt`.  |
 | `ffmpeg` or `ffprobe` not found | Install both executables, add FFmpeg's `bin` directory to `PATH`, and open a new terminal. The GUI checks `PATH`, not just files installed somewhere on disk. |
 | FFmpeg has no libx264 encoder | Install a standard FFmpeg build with H.264/libx264 support. |
-| `No module named rembg` | Install `requirements-optional.txt`, or select Black key/`--bg key`. |
-| Auto cut fails while downloading u2net | Check the network connection and available disk space, then retry. For offline work, use a black-background photo with `--bg key`. |
+| `No module named rembg` | Install `requirements-optional.txt`, or select Keep photo/`--bg key`. |
+| Cut out fails while downloading u2net | Check the network connection and available disk space, then retry. For offline work, use a black-background photo with `--bg key`. |
 | Image cannot be opened | Check that the path exists, the file is a supported uncorrupted image, and it is not a directory. Phone JPEG EXIF orientation is applied by the renderers. |
 | Output cannot be written / disk full | Free disk space, choose a writable folder and an output filename ending in `.mp4`, and close programs locking the destination file before retrying. |
 | `--still` / `--sheet` reports a suffix error | Use a `.png` output; stills and sheets never write MP4. Remove `--preview`, which is video-only. |

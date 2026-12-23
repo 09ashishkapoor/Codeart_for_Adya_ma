@@ -108,7 +108,12 @@
     "cover": "off",
     "accent": "off",
     "accent_seconds": "0.0",
-    "accent_position": "intro"
+    "accent_position": "intro",
+    "lift": "0.8",
+    "framing": "fill",
+    "underlay": "0.6",
+    "tone_invert": "off",
+    "glyph_lock": "on"
   },
   "overlay": {
     "title": "",

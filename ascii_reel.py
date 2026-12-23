@@ -41,6 +41,7 @@ import atmosphere as atmosphere_mod
 import beat as beat_mod
 import frame as frame_mod
 import glyphsets
+import grade
 import look as look_mod
 import motion
 import postfx
@@ -229,6 +230,7 @@ class RenderContext:
     depth_cells: np.ndarray | None
     depth_cache: str | None
     overlay: overlay_mod.OverlayAssets | None
+    underlay: np.ndarray | None  # only for locked glyphs, where it never changes
 
 
 def _readonly(array: np.ndarray) -> np.ndarray:
@@ -722,7 +724,8 @@ def build_context(
     if look.glyph_set != "braille":
         glyph_pack = glyphsets.build_glyph_pack(
             look.glyph_set,
-            font=font,
+            font=glyphsets.script_font(
+                look.glyph_set, grid.cell_width, grid.cell_height, font),
             cell_width=grid.cell_width,
             cell_height=grid.cell_height,
             custom_path=look.custom_charset or None,
@@ -812,6 +815,10 @@ def build_context(
         depth_cache=str(depth_cache) if depth_cache else None,
         overlay=overlay_mod.build_overlay_assets(
             overlay, **frame_mod.typography_style(look.typography)
+        ),
+        underlay=(
+            _readonly(_photo_underlay(source, grid, look))
+            if look.underlay and look.glyph_lock == "on" else None
         ),
     )
 
@@ -904,6 +911,64 @@ def _grain(context: RenderContext, frame_index: int) -> np.ndarray:
     return grain[..., None]
 
 
+def _duotone(tone, name):
+    """Map a 0..1 tone field onto a named two-or-more-stop colour ramp."""
+    stops = look_mod.DUOTONE_PALETTES[name]
+    if len(stops) == 2:
+        dark, light = (np.asarray(stop, np.float32) for stop in stops)
+        return dark + tone[..., None] * (light - dark)
+    positions = np.linspace(0.0, 1.0, len(stops))
+    return np.stack(
+        [np.interp(tone, positions, [stop[channel] for stop in stops])
+         for channel in range(3)],
+        axis=-1,
+    ).astype(np.float32)
+
+
+def _move_camera(img, zoom, pan_x, pan_y):
+    """Zoom and pan a composed glyph field with sub-pixel motion.
+
+    Re-sampling the photo through a moving grid flips thousands of characters
+    per frame.  That boils on screen and costs the encoder most of its bits,
+    so a locked look moves the finished glyphs instead.
+    """
+    if zoom == 1.0 and not pan_x and not pan_y:
+        return img
+    height, width = img.shape[:2]
+    crop_w, crop_h = width / zoom, height / zoom
+    left = min(max((width - crop_w) / 2 + pan_x, 0), width - crop_w)
+    top = min(max((height - crop_h) / 2 + pan_y, 0), height - crop_h)
+    # Pixel centres: destination x samples source (x + 0.5) / zoom + left - 0.5.
+    matrix = np.array([[1 / zoom, 0, left + 0.5 / zoom - 0.5],
+                       [0, 1 / zoom, top + 0.5 / zoom - 0.5]], dtype=np.float64)
+    return cv2.warpAffine(
+        img.astype(np.float32), matrix, (width, height),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+
+
+def _photo_underlay(source, grid, look, zoom=1.0, pan_x=0.0, pan_y=0.0):
+    """Dim photo in register with the glyph grid, in the look's own colours.
+
+    Glyphs alone lose small features once Instagram recompresses the reel; a
+    faint continuous-tone photo behind them keeps a face recognisable.
+    """
+    crop_w, crop_h = W / zoom, H / zoom
+    left = min(max(W / 2 + pan_x - crop_w / 2, 0), W - crop_w)
+    top = min(max(H / 2 + pan_y - crop_h / 2, 0), H - crop_h)
+    photo = source.resize(
+        (grid.glyph_width, grid.glyph_height), Image.Resampling.BILINEAR,
+        box=(left, top, left + crop_w, top + crop_h),
+    )
+    rgb = np.asarray(photo, dtype=np.float32) / 255.0
+    if look.duotone != "off":
+        tone = rgb.mean(axis=2)
+        rgb = _duotone(tone, look.duotone) * np.clip(tone * 12.0, 0.0, 1.0)[..., None]
+    elif look.saturation != 1.0:
+        gray = rgb.mean(axis=2, keepdims=True)
+        rgb = np.clip(gray + (rgb - gray) * look.saturation, 0.0, 1.0)
+    return rgb * np.float32(look.underlay)
+
+
 # ----------------------------------------------------------------------------
 # One frame -- pure function of (frame_index, context)
 # ----------------------------------------------------------------------------
@@ -940,6 +1005,9 @@ def render_frame(frame_index, context: RenderContext):
     zoom = float(context.coordinates.camera_zooms[phase_index])
     pan_x = float(context.coordinates.camera_pans_x[phase_index])
     pan_y = float(context.coordinates.camera_pans_y[phase_index])
+    camera = None
+    if look.glyph_lock == "on":
+        camera, (zoom, pan_x, pan_y) = (zoom, pan_x, pan_y), (1.0, 0.0, 0.0)
     if context.depth is not None:
         shift_x, shift_y = depth_mod.depth_motion(
             phase,
@@ -1009,6 +1077,12 @@ def render_frame(frame_index, context: RenderContext):
         chars = np.where(edges >= 0, edges + edge_start, bright_idx)
     else:
         chars = np.where(edges >= 0, edges, bright_idx)
+    if look.glyph_set == "mantra":
+        # Words, not density: brightness alone carries the tone.  Each row
+        # starts one syllable later so the columns do not line up.
+        rows, cols = np.ogrid[0:context.grid.rows, 0:context.grid.cols]
+        chars = (1 + (rows + cols) % (ramp_count - 1)).astype(np.int16)
+        edges[:] = -1
     # Contrast must not invent glyphs out of an empty black field.
     chars[base_ln < EMPTY_TONE] = 0
 
@@ -1016,11 +1090,7 @@ def render_frame(frame_index, context: RenderContext):
     gray = rgb.mean(axis=2, keepdims=True)
     col = np.clip(gray + (rgb - gray) * look.saturation, 0, 1)
     if look.duotone != "off":
-        dark, light = look_mod.DUOTONE_PALETTES[look.duotone]
-        tone = np.clip(gray[..., 0], 0.0, 1.0)[..., None]
-        col = np.asarray(dark, np.float32) + tone * (
-            np.asarray(light, np.float32) - np.asarray(dark, np.float32)
-        )
+        col = _duotone(np.clip(gray[..., 0], 0.0, 1.0), look.duotone)
     col = np.clip(col ** 0.72, 0, 1)
 
     reveal = context.reveal
@@ -1152,6 +1222,19 @@ def render_frame(frame_index, context: RenderContext):
         img = edge_img + full_img
     else:
         img = _compose_glyphs(context.atlas, chars, tint, context.grid)
+    if look.underlay:
+        # Screen blend: glyphs stay on top and nothing clips to flat white.
+        photo = context.underlay
+        if photo is None:
+            photo = _photo_underlay(context.source, context.grid, look, zoom, pan_x, pan_y)
+        if fill_vis is not None:
+            photo = photo * cv2.resize(
+                fill_vis.astype(np.float32), (photo.shape[1], photo.shape[0]),
+                interpolation=cv2.INTER_LINEAR,
+            )[..., None]
+        img = 1.0 - (1.0 - np.clip(img, 0.0, 1.0)) * (1.0 - photo)
+    if camera is not None:
+        img = _move_camera(img, *camera)
     img *= 255.0
 
     frame = np.zeros((H, W, 3), np.float32)
@@ -1569,14 +1652,21 @@ def _write_still_outputs(args, context):
     write_png_atomic(sheet, args.out)
 
 
-def _prepare_source(source_path, out, bg, margin, safe_area):
+def _prepare_source(source_path, out, bg, margin, safe_area, look=DEFAULT_LOOK):
     """Load/cache, orient and fit a source without retaining full-size inputs."""
     if bg == "auto":
         cache = CutoutCache(out.parent / "cut_cache")
         rgba, _ = cache.get_or_create(source_path, _remove_background)
     else:
         rgba = load_rgba(source_path)
-    rgb, mask, placement = fit_subject(rgba, margin=margin, safe_area=safe_area)
+    if look.framing == "fill":
+        rgb, mask, placement = grade.fill_subject(rgba)
+    else:
+        rgb, mask, placement = fit_subject(rgba, margin=margin, safe_area=safe_area)
+    subject = mask if bg == "auto" else None
+    rgb = grade.lift_subject(rgb, subject, look.lift)
+    if look.tone_invert == "on":
+        rgb = grade.invert_subject(rgb, subject)
     # Key mode never uses the full-canvas alpha mask for normalization.
     if bg != "auto":
         mask = None
@@ -1716,7 +1806,7 @@ def main(argv=None):
         # to CutoutCache.  Both paths feed full-resolution RGBA directly to the
         # shared safe-area fit without a duplicate fitted-image cache file.
         rgb, mask, placement = _prepare_source(
-            args.image, out, args.bg, args.margin, safe_area
+            args.image, out, args.bg, args.margin, safe_area, look
         )
         # Hash/decode source metadata before allocating the static render arrays,
         # so the descriptor's temporary full-size image cannot overlap them.
@@ -1764,6 +1854,8 @@ def main(argv=None):
             preset=preset_source,
         ):
             print(f"warning: {warning}", flush=True)
+        if context.glyph_pack is not None and context.glyph_pack.warning:
+            print(f"warning: {context.glyph_pack.warning}", flush=True)
         # RenderContext owns a detached source copy and resolved metadata.  Drop
         # all full-canvas/source/cache working references before frame iteration.
         rgb = None

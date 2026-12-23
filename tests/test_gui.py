@@ -658,7 +658,8 @@ class PresetAndBatchPlanTests(unittest.TestCase):
     def test_discover_presets_always_starts_with_default(self):
         names = gui.discover_presets()
         self.assertEqual(names[0], gui.DEFAULT_PRESET)
-        self.assertIn("glyph", names)
+        self.assertIn("living-color", names)
+        self.assertNotIn("teletext", names)  # retired
         self.assertIn("reveal", names)
         self.assertEqual(len(names), len(set(names)))
 

@@ -45,7 +45,7 @@ class ModeConstantTests(unittest.TestCase):
     def test_print_modes(self):
         self.assertEqual(
             PRINT_MODES,
-            ("off", "halftone", "riso", "xerox", "flat", "thermal"),
+            ("off", "halftone", "riso", "xerox", "flat", "thermal", "ink"),
         )
 
     def test_signal_modes(self):

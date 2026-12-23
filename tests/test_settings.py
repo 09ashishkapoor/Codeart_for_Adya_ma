@@ -23,7 +23,8 @@ class SettingsTests(unittest.TestCase):
 
     def test_missing_file_returns_defaults_without_creating_it(self):
         settings = studio_settings.load_settings(self.path)
-        self.assertEqual(settings, {"version": 1, "out": "", "recent": [], "batch_cpu": 30})
+        self.assertEqual(settings, {"version": 1, "out": "", "recent": [], "batch_cpu": 30,
+                          "preset": "living-color"})
         self.assertFalse(self.path.exists())
 
     def test_default_path_uses_home_and_missing_file_is_safe(self):
@@ -37,7 +38,8 @@ class SettingsTests(unittest.TestCase):
                 self.path.write_text(payload, encoding="utf-8")
                 self.assertEqual(
                     studio_settings.load_settings(self.path),
-                    {"version": 1, "out": "", "recent": [], "batch_cpu": 30},
+                    {"version": 1, "out": "", "recent": [], "batch_cpu": 30,
+                          "preset": "living-color"},
                 )
 
     def test_bad_field_types_are_sanitized_not_raised(self):
@@ -69,7 +71,7 @@ class SettingsTests(unittest.TestCase):
         )
         self.assertEqual(
             sorted(studio_settings.load_settings(self.path)),
-            ["batch_cpu", "out", "recent", "version"],
+            ["batch_cpu", "out", "preset", "recent", "version"],
         )
 
     def test_batch_cpu_round_trips_and_rejects_bad_values(self):

@@ -29,7 +29,7 @@ import numpy as np
 from studio_common import StudioError
 
 
-PRINT_MODES = ("off", "halftone", "riso", "xerox", "flat", "thermal")
+PRINT_MODES = ("off", "halftone", "riso", "xerox", "flat", "thermal", "ink")
 SIGNAL_MODES = ("off", "scanlines", "vhs", "phosphor")
 
 _LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
@@ -500,6 +500,24 @@ def _flat(frame, paper_base, inks, misregistration, invert=False):
             mask = _shift_mask(mask, sign_y * pixels, sign_x * pixels)
         out[mask] = ink
     return out
+
+
+def _ink(frame, paper_base, inks):
+    """Lay bright glyphs on a black field down as ink on paper.
+
+    Glyph brightness is ink coverage, so anti-aliased character edges stay
+    smooth.  With a second ink, saturated warm glyphs (sindoor, hibiscus, the
+    tongue) take that colour instead of the first one.
+    """
+    rgb = frame.astype(np.float32) / 255.0
+    peak = rgb.max(axis=2)
+    coverage = np.clip(peak * 1.45, 0.0, 1.0)[..., None]
+    ink = np.broadcast_to(inks[0], rgb.shape)
+    if inks.shape[0] > 1:
+        warmth = (rgb[..., 0] - np.maximum(rgb[..., 1], rgb[..., 2])) / np.maximum(peak, 0.05)
+        accent = np.clip((warmth - 0.28) / 0.22, 0.0, 1.0)[..., None]
+        ink = ink + (inks[1] - ink) * accent
+    return paper_base + (ink - paper_base) * coverage
 
 
 def _edge_mask(luminance, strength):
@@ -1281,6 +1299,8 @@ def apply_print(
         out = _xerox(
             frame, paper_base, ink_rgb[0], seed, salt, invert=invert_value
         )
+    elif mode == "ink":
+        out = _ink(frame, paper_base, ink_rgb)
     else:
         out = frame.astype(np.float32) / 255.0
 

@@ -359,7 +359,9 @@ def preset_catalog(style="glyph") -> list[dict]:
             "intent": intent,
             "description": description,
         })
-    return sorted(catalog, key=lambda item: (item["family"], item["name"]))
+    # Curated looks lead, so the first screen of any list is all strong choices.
+    return sorted(catalog, key=lambda item: (
+        "best" not in item["tags"], item["family"], item["name"]))
 
 
 def render_preset_still(source, preset, output, *, seconds=3.0,

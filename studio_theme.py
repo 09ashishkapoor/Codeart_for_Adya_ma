@@ -32,6 +32,11 @@ QPushButton:focus {{ border-color:{ACCENT}; }}
 QPushButton:checked {{ background:{ACCENT}; color:{ACCENT_FG}; border-color:{ACCENT}; }}
 QPushButton:disabled {{ color:#5c5965; }}
 QPushButton#chip {{ padding:4px 6px; font-size:12px; }}
+QToolButton#card {{ background:{FIELD}; border:2px solid {BORDER}; border-radius:10px;
+                    padding:4px 2px 5px 2px; font-size:12px; }}
+QToolButton#card:hover {{ border-color:{MUTED}; }}
+QToolButton#card:focus {{ border-color:{ACCENT_HOVER}; }}
+QToolButton#card:checked {{ border-color:{ACCENT}; color:{ACCENT}; font-weight:700; }}
 QPushButton#primary {{ background:{ACCENT}; color:{ACCENT_FG}; font-weight:800;
                       font-size:15px; padding:10px 22px; border-color:{ACCENT}; }}
 QPushButton#primary:hover {{ background:{ACCENT_HOVER}; }}

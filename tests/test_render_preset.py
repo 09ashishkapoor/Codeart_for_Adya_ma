@@ -9,6 +9,7 @@ from pathlib import Path
 
 import ascii_reel
 import look as look_mod
+import render_preset
 import reveal_reel
 from render_preset import load_render_preset, preset_value
 from studio_common import StudioError, file_sha256
@@ -76,7 +77,7 @@ class PresetLoadingTests(unittest.TestCase):
         self.assertEqual(source["preset"], "glyph")
         self.assertIsNone(source["file"])
         self.assertEqual(source["preset_version"], 1)
-        self.assertEqual(source["sha256"], file_sha256(ROOT / "presets" / "glyph.json"))
+        self.assertEqual(source["sha256"], file_sha256(render_preset.RETIRED_DIR / "glyph.json"))
 
     def test_builtin_reveal_preset_resolves_current_defaults(self):
         defaults, source = load_render_preset("reveal", style="reveal")

@@ -21,7 +21,7 @@ It is built with Python, PySide6 (Qt), NumPy, Pillow, OpenCV, and FFmpeg.
   available. FFmpeg is not bundled.
 - Includes the Python 3.11 runtime, PySide6, rendering libraries, presets, and
   the depth model.
-- Auto cut downloads its u2net model on first use; use **Black key** for photos
+- Cut out downloads its u2net model on first use; use **Keep photo** for photos
   that are already on a black background.
 - Installer size: 229.6 MB. SHA-256:
   `75B983D1D80DC46C4A72E9CCF11C9439F55C32C6749931434D4F42605E269EF9`
@@ -29,7 +29,8 @@ It is built with Python, PySide6 (Qt), NumPy, Pillow, OpenCV, and FFmpeg.
 ## Features
 
 - Glyph-art and line-reveal renderers
-- 31 JSON presets covering glyph, frame, motion, print, signal, and devotional looks
+- 35 looks in devotional, colour, mono, paper, screen, and motion families, each
+  shown as a thumbnail of your own photo
 - Still previews, draft/proof renders, overlays, glyph look and depth controls,
   batch queue, and a command-line interface
 - Optional background removal, audio beat analysis, and depth via

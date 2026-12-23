@@ -2,7 +2,7 @@
   "version": 2,
   "style": "glyph",
   "name": "tarot-ink",
-  "family": "frame",
+  "family": "print",
   "description": "Devotional tarot card: sepia hatch, ornamental frame, display type, slow zoom.",
   "intent": "card / carousel cover",
   "tags": [
@@ -108,7 +108,12 @@
     "cover": "off",
     "accent": "off",
     "accent_seconds": "0.0",
-    "accent_position": "intro"
+    "accent_position": "intro",
+    "lift": "0.75",
+    "framing": "fill",
+    "underlay": "0.35",
+    "tone_invert": "off",
+    "glyph_lock": "on"
   },
   "overlay": {
     "title": "KALI",

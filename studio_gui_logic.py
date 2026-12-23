@@ -321,15 +321,15 @@ def describe_analysis(width, height, corners):
 
     ratio = width / height
     if abs(ratio - 9 / 16) < 0.03:
-        shape = "9:16 — fills the frame"
+        shape = "9:16, fills the frame"
     elif 0.6 <= ratio <= 0.82:
-        shape = "portrait — fits with thin bars"
+        shape = "portrait"
     elif ratio < 0.6:
-        shape = "very tall — side bars"
+        shape = "very tall"
     elif ratio <= 1.05:
-        shape = "square — large top/bottom bars"
+        shape = "nearly square"
     else:
-        shape = "wide — subject will be small"
+        shape = "wide, the subject may be small"
     meta = f"{width} × {height}   ·   {shape}"
     if corners > 0.30:
         return {
@@ -337,7 +337,7 @@ def describe_analysis(width, height, corners):
             "bg": "auto",
             "hint": (
                 f"Light background detected ({int(corners*100)}% border brightness). "
-                f"Auto cut is selected; black key would leave it as glyphs."
+                f"Cut out is selected; Keep photo fills the frame with the whole picture."
             ),
             "hint_fg": MUTED,
         }
@@ -345,8 +345,8 @@ def describe_analysis(width, height, corners):
         "meta": meta,
         "bg": "key",
         "hint": (
-            "Dark background detected. Black key keeps it clean and is faster; "
-            "auto cut also works."
+            "Dark background detected. Keep photo is clean and faster; "
+            "Cut out also works."
         ),
         "hint_fg": MUTED,
     }
@@ -591,6 +591,8 @@ FONT_SMALL = ("Segoe UI", 9)
 FONT_MONO = ("Consolas", 9)
 
 LOOK_GROUPS = (
+    ("SUBJECT", ("framing", "lift", "underlay", "tone_invert",
+                 "glyph_lock")),
     ("GLOW", ("aura", "aura_strength", "aura_cycles", "light", "light_strength",
               "sparks", "spark_color", "bloom")),
     ("MOTION", ("camera", "zoom", "pan_x", "pan_y", "pan_cycles")),

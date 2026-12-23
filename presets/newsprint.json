@@ -77,7 +77,7 @@
     "cell_height": "12",
     "print": "halftone",
     "paper": "0.88,0.85,0.76",
-    "inks": "#0A0A0A",
+    "inks": "#141210",
     "screen_period": "7.0",
     "screen_angles": "45.0",
     "misregistration": "0.5",
@@ -108,7 +108,12 @@
     "cover": "off",
     "accent": "off",
     "accent_seconds": "0.0",
-    "accent_position": "intro"
+    "accent_position": "intro",
+    "lift": "0.85",
+    "framing": "fill",
+    "underlay": "0.6",
+    "tone_invert": "on",
+    "glyph_lock": "on"
   },
   "overlay": {
     "title": "",

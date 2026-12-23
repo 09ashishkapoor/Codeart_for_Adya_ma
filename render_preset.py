@@ -32,6 +32,8 @@ SUPPORTED_VERSIONS = (PRESET_VERSION, PRESET_VERSION_V2)
 
 BASE = Path(__file__).resolve().parent
 PRESET_DIR = BASE / "presets"
+#: Looks no longer offered in lists; their names still resolve for old commands.
+RETIRED_DIR = PRESET_DIR / "retired"
 
 _META_KEYS = {"version", "style", "name", "description", "settings"}
 
@@ -204,9 +206,10 @@ def _resolve_path(value) -> tuple[Path, dict[str, str | None]]:
         return candidate, {"preset": None, "file": candidate.name}
     if candidate.suffix.lower() == ".json" or candidate.parent != Path("."):
         raise StudioError(f"preset not found: {text}")
-    named = PRESET_DIR / f"{text}.json"
-    if named.is_file():
-        return named, {"preset": text, "file": None}
+    for directory in (PRESET_DIR, RETIRED_DIR):
+        named = directory / f"{text}.json"
+        if named.is_file():
+            return named, {"preset": text, "file": None}
     raise StudioError(f"preset not found: {text} (try a file in {PRESET_DIR.name}/)")
 
 

@@ -18,11 +18,13 @@ SETTINGS_VERSION = 1
 SETTINGS_NAME = ".ascii_reel_studio.json"
 MAX_RECENT = 12
 DEFAULT_BATCH_CPU = 30
+#: The look a first launch opens with.
+DEFAULT_PRESET = "living-color"
 
 
 def _defaults():
     return {"version": SETTINGS_VERSION, "out": "", "recent": [],
-            "batch_cpu": DEFAULT_BATCH_CPU}
+            "batch_cpu": DEFAULT_BATCH_CPU, "preset": DEFAULT_PRESET}
 
 
 def _path(path=None):
@@ -67,6 +69,9 @@ def _sanitize(raw):
     cpu = raw.get("batch_cpu")
     if isinstance(cpu, int) and not isinstance(cpu, bool) and 5 <= cpu <= 100:
         settings["batch_cpu"] = cpu
+    preset = raw.get("preset")
+    if isinstance(preset, str) and preset.strip():
+        settings["preset"] = preset.strip()
     return settings
 
 
@@ -112,6 +117,13 @@ def remember_batch_cpu(percent):
     return save_settings(settings)
 
 
+def remember_preset(name):
+    """Remember the last chosen look and return the saved settings."""
+    settings = load_settings()
+    settings["preset"] = str(name)
+    return save_settings(settings)
+
+
 def recent_images():
     """Return the remembered source images, newest first."""
     return list(load_settings()["recent"])
@@ -119,5 +131,6 @@ def recent_images():
 
 __all__ = [
     "MAX_RECENT", "SETTINGS_NAME", "SETTINGS_VERSION", "load_settings",
-    "recent_images", "remember_batch_cpu", "remember_image", "remember_out", "save_settings",
+    "recent_images", "remember_batch_cpu", "remember_image", "remember_out",
+    "remember_preset", "save_settings",
 ]

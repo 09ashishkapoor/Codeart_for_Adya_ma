@@ -123,6 +123,12 @@ class Look:
     accent: str = "off"
     accent_seconds: float = 0.0
     accent_position: str = "intro"
+    # Subject preparation (grade.py)
+    lift: float = 0.0
+    framing: str = "safe"
+    underlay: float = 0.0
+    tone_invert: str = "off"
+    glyph_lock: str = "off"
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -136,24 +142,32 @@ DEPTH_MODES = ("off", "on")
 DEPTH_PREPROCESS_MODES = ("auto", "imagenet-rgb", "imagenet-bgr", "none")
 TEXTURE_MODES = ("ramp", "hatch", "dither", "stipple", "glyph+hatch")
 MODE_MODES = ("ramp", "braille")
-PRINT_MODES = ("off", "halftone", "riso", "xerox", "flat", "thermal")
+PRINT_MODES = ("off", "halftone", "riso", "xerox", "flat", "thermal", "ink")
+FRAMING_MODES = ("safe", "fill")
 SIGNAL_MODES = ("off", "scanlines", "vhs", "phosphor")
 TEXTMODE_MODES = ("off", "teletext", "led")
 TEXTMODE_PALETTES = ("auto", "teletext", "amber", "red", "green", "ice")
-GLYPH_SETS = ("braille", "sextant", "blocks", "shade", "dense", "runes", "devanagari", "custom")
+GLYPH_SETS = ("braille", "sextant", "blocks", "shade", "dense", "runes", "devanagari", "mantra", "custom")
 FRAME_MODES = ("none", "yantra", "film", "deco", "torn-paper", "gold-leaf", "floral-border")
 PLATE_MODES = ("none", "paper", "temple", "void")
 TYPOGRAPHY_MODES = ("default", "display", "editorial", "devanagari", "mono")
 COVER_MODES = ("off", "auto")
 ACCENT_MODES = ("off", "beam-sweep", "ember-burst", "decrypt", "burn", "drift", "scan", "pulse")
 ACCENT_POSITIONS = ("intro", "outro", "ambient")
-DUOTONE_MODES = ("off", "sindoor", "ash", "copper", "gold", "cyan")
+DUOTONE_MODES = ("off", "sindoor", "ash", "copper", "gold", "cyan",
+                 "temple-gold", "blood-gold", "bone", "indigo", "jade")
 DUOTONE_PALETTES = {
     "sindoor": ((0.01, 0.0, 0.0), (0.95, 0.16, 0.06)),
     "ash": ((0.02, 0.02, 0.025), (0.78, 0.78, 0.78)),
     "copper": ((0.02, 0.01, 0.0), (0.85, 0.45, 0.18)),
     "gold": ((0.01, 0.0, 0.0), (1.0, 0.65, 0.15)),
     "cyan": ((0.0, 0.02, 0.05), (0.55, 0.90, 1.0)),
+    # Three or more stops: evenly spaced from shadow to highlight.
+    "temple-gold": ((0.05, 0.02, 0.0), (0.62, 0.30, 0.04), (1.0, 0.74, 0.22), (1.0, 0.97, 0.82)),
+    "blood-gold": ((0.05, 0.0, 0.01), (0.72, 0.05, 0.05), (1.0, 0.62, 0.18), (1.0, 0.95, 0.76)),
+    "bone": ((0.03, 0.025, 0.02), (0.58, 0.53, 0.46), (1.0, 0.97, 0.90)),
+    "indigo": ((0.01, 0.01, 0.07), (0.16, 0.20, 0.72), (0.45, 0.68, 1.0), (0.96, 0.98, 1.0)),
+    "jade": ((0.0, 0.03, 0.02), (0.02, 0.45, 0.30), (0.45, 0.95, 0.62), (0.95, 1.0, 0.90)),
 }
 
 
@@ -255,13 +269,13 @@ LOOK_FIELDS = (
     _Field("--saturation", "saturation", "float", "saturation", 0.0, 3.0,
            metavar="F", help="colour saturation gain; 0 = monochrome (default 1.35)"),
     _Field("--duotone", "duotone", "choice", "duotone", choices=DUOTONE_MODES,
-           metavar="NAME", help="map glyph colour to sindoor, ash, copper, gold, or cyan"),
+           metavar="NAME", help="map glyph colour to sindoor, ash, copper, gold, cyan, temple-gold, blood-gold, bone, indigo, or jade"),
     _Field("--cell-width", "cell_width", "int", "cell_width", 5, 16,
            metavar="PX", help="glyph cell width in pixels (default 7)"),
     _Field("--cell-height", "cell_height", "int", "cell_height", 5, 16,
            metavar="PX", help="glyph cell height in pixels (default 12)"),
     _Field("--print", "print", "choice", "print_mode", choices=PRINT_MODES,
-           metavar="MODE", help="print stage: off, halftone, riso, xerox, flat, or thermal (default off)"),
+           metavar="MODE", help="print stage: off, halftone, riso, xerox, flat, thermal, or ink (default off)"),
     _Field("--paper", "paper", "color", "paper", metavar="COLOR",
            help="paper colour for the print stage (default 96%%,94%%,88%%)"),
     _Field("--inks", "inks", "colors", "inks", metavar="COLORS",
@@ -310,7 +324,7 @@ LOOK_FIELDS = (
            choices=TEXTMODE_PALETTES, metavar="NAME",
            help="textmode palette: auto, teletext, amber, red, green, or ice (default auto)"),
     _Field("--glyph-set", "glyph_set", "choice", "glyph_set", choices=GLYPH_SETS,
-           metavar="NAME", help="glyph pack: braille, sextant, blocks, shade, dense, runes, devanagari, custom"),
+           metavar="NAME", help="glyph pack: braille, sextant, blocks, shade, dense, runes, devanagari, mantra, custom"),
     _Field("--custom-charset", "custom_charset", "text", "custom_charset", metavar="FILE",
            help="text file of custom glyphs, ordered dark to light"),
     _Field("--braille-dither", "braille_dither", "float", "braille_dither", 0.0, 1.0,
@@ -332,6 +346,18 @@ LOOK_FIELDS = (
     _Field("--accent-position", "accent_position", "choice", "accent_position",
            choices=ACCENT_POSITIONS, metavar="POS",
            help="accent position: intro, outro, or ambient (default intro)"),
+    _Field("--lift", "lift", "float", "lift", 0.0, 1.0,
+           metavar="F", help="open the subject's shadows before drawing glyphs, 0..1 (default 0)"),
+    _Field("--framing", "framing", "choice", "framing", choices=FRAMING_MODES,
+           metavar="MODE", help="safe = fit inside the safe area; fill = large subject, "
+                                "ignores --margin and --safe-area (default safe)"),
+    _Field("--underlay", "underlay", "float", "underlay", 0.0, 1.0,
+           metavar="F", help="dim photo behind the glyphs, 0..1 (default 0)"),
+    _Field("--tone-invert", "tone_invert", "choice", "tone_invert", choices=("off", "on"),
+           metavar="MODE", help="negative subject tone, for dark ink on paper (default off)"),
+    _Field("--glyph-lock", "glyph_lock", "choice", "glyph_lock", choices=("off", "on"),
+           metavar="MODE", help="on = glyphs stay fixed to the subject and the camera moves "
+                                "over them; off = re-pick glyphs as it moves (default off)"),
 )
 
 _BY_DEST = {spec.dest: spec for spec in LOOK_FIELDS}
@@ -746,6 +772,11 @@ def default_values() -> dict[str, str]:
         "accent": "off",
         "accent_seconds": "0.0",
         "accent_position": "intro",
+        "lift": "0",
+        "framing": "safe",
+        "underlay": "0",
+        "tone_invert": "off",
+        "glyph_lock": "off",
     }
     return values
 
@@ -836,6 +867,11 @@ def values_from_look(look: Look, *, preset: str = "") -> dict[str, str]:
         "accent": look.accent,
         "accent_seconds": _number_text(look.accent_seconds),
         "accent_position": look.accent_position,
+        "lift": _number_text(look.lift),
+        "framing": look.framing,
+        "underlay": _number_text(look.underlay),
+        "tone_invert": look.tone_invert,
+        "glyph_lock": look.glyph_lock,
     }
 
 
@@ -1018,6 +1054,12 @@ def describe(values: Mapping[str, object] | None = None) -> str:
         parts.append(f"plate {look.plate}")
     if look.accent != "off":
         parts.append(f"accent {look.accent}")
+    if look.lift:
+        parts.append(f"lift {look.lift:g}")
+    if look.framing != "safe":
+        parts.append(f"framing {look.framing}")
+    if look.underlay:
+        parts.append(f"photo {look.underlay:g}")
     return " · ".join(parts)
 
 

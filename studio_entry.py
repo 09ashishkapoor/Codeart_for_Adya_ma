@@ -1,7 +1,7 @@
 """Single entry point for the packaged ASCII Reel Studio executable.
 
 Normal launches open the PySide6 GUI. Internal renderer subprocesses pass
-``--render-engine {glyph,reveal}`` so the same executable can run the bundled
+``--render-engine {glyph,reveal,gallery}`` so the same executable can run the bundled
 rendering engines without a separate Python installation.
 """
 
@@ -37,6 +37,10 @@ def main(argv=None) -> int:
             import ascii_reel
 
             return int(ascii_reel.main(render_args))
+        if style == "gallery":
+            import gallery
+
+            return int(gallery.main(render_args))
         import reveal_reel
 
         return int(reveal_reel.main(render_args))

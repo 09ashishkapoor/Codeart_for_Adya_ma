@@ -11,6 +11,7 @@ lives in studio_gui_logic.py and is re-exported here for batch.py/tests.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import queue
 import os
@@ -22,8 +23,10 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
     QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QGridLayout,
@@ -32,7 +35,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
     QSizePolicy,
 )
-from studio_common import StudioError, unique_output_path
+from studio_common import SAFE_BOTTOM, SAFE_TOP, StudioError, unique_output_path
 import look
 import preset_lab
 import render_preset
@@ -56,11 +59,14 @@ from studio_gui_logic import (  # noqa: E402,F401
 )
 from studio_common import resolve_frame_count  # noqa: E402,F401
 
-FAMILY_COLORS = {
-    "devotional": "#7a1f12", "print": "#8a5a2a", "signal": "#1f4a6a",
-    "motion": "#6a5a1a", "glyph": "#3a3a46", "frame": "#5a3a12",
-    "personal": "#6a2a4a",
-}
+#: Filter chips above the look gallery: (family key, label).
+FAMILIES = (
+    ("all", "All"), ("best", "★ Best"), ("devotional", "Devotional"),
+    ("colour", "Colour"), ("mono", "Mono"), ("print", "Paper"),
+    ("signal", "Screen"), ("motion", "Motion"), ("personal", "Mine"),
+)
+THUMB = QSize(108, 144)
+GALLERY_COLUMNS = 3
 IMAGE_FILTER = "Images (*.jpg *.jpeg *.png *.webp *.avif *.bmp *.tif *.tiff)"
 
 
@@ -71,6 +77,11 @@ def _pixmap_from_pil(im, max_w=1080, max_h=1920):
     if not pix.loadFromData(buf.getvalue()):
         return None
     return pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
+def _look_title(name):
+    """Card label for a preset file name."""
+    return "Basic" if name == DEFAULT_PRESET else name.replace("-", " ").capitalize()
 
 
 def _open_path(path):
@@ -466,8 +477,8 @@ class App(QMainWindow):
         super().__init__()
         self.setWindowTitle("ASCII Reel Studio")
         self.setAcceptDrops(True)
-        self.resize(1320, 880)
-        self.setMinimumSize(1060, 660)
+        self.resize(1440, 900)
+        self.setMinimumSize(1140, 680)
 
         self.q = queue.Queue()
         self._still_q = queue.Queue()
@@ -499,11 +510,21 @@ class App(QMainWindow):
         import tempfile
         self._preview_dir = Path(tempfile.mkdtemp(prefix="ascii_preview_"))
         self._catalog = []
+        self._catalog_style = None
         self._family = "all"
-        self._selected_preset = DEFAULT_PRESET
+        self._selected_preset = self._glyph_look = self.settings["preset"]
+        self._card_buttons = []
+        self._thumbs = {}
+        self._thumb_dir = None
+        self._gallery_proc = None
+        self._gallery_job = 0
+        self._gallery_q = queue.Queue()
+        self._gallery_timer = QTimer(self)
+        self._gallery_timer.setSingleShot(True)
+        self._gallery_timer.setInterval(250)
+        self._gallery_timer.timeout.connect(self._start_gallery)
 
         self._build(str(remembered_out))
-        self._refresh_preset_cards()
         self._sync_style()
         self._update_out_hint()
         self._update_look_summary()
@@ -593,10 +614,13 @@ class App(QMainWindow):
         box, bl = self._group("2 · Style && length")
         bl.addWidget(QLabel("Background"))
         self.bg_group = QButtonGroup(self)
-        self.bg_auto = self._toggle("✂ Auto cut", self.bg_group, "Remove a busy background")
-        self.bg_key = self._toggle("Black key", self.bg_group,
-                                   "For photos already on black (faster)")
+        self.bg_auto = self._toggle("✂ Cut out", self.bg_group,
+                                    "Remove the background and keep the subject")
+        self.bg_key = self._toggle("Keep photo", self.bg_group,
+                                   "Use the whole photo. Best for photos already on "
+                                   "black, or when the cut-out loses parts.")
         self.bg_auto.setChecked(True)
+        self.bg_auto.toggled.connect(self._on_background_changed)
         bl.addLayout(self._row(self.bg_auto, self.bg_key))
         bl.addWidget(QLabel("Style"))
         self.style_group = QButtonGroup(self)
@@ -640,6 +664,7 @@ class App(QMainWindow):
         self.length_spin.setFixedWidth(72)
         self.length_spin.valueChanged.connect(self._sync_len_chips)
         len_row.addWidget(self.length_spin)
+        self._sync_len_chips(self.length_spin.value())
         bl.addLayout(len_row)
         lay.addWidget(box)
 
@@ -784,9 +809,12 @@ class App(QMainWindow):
             if mode == "photo":
                 btn.setChecked(True)
         row.addStretch(1)
-        size_lbl = QLabel("1080×1920 · 30fps")
-        size_lbl.setObjectName("muted")
-        row.addWidget(size_lbl)
+        self.zones_check = QCheckBox("Instagram zones")
+        self.zones_check.setToolTip(
+            "Shade where Instagram draws its own buttons and caption.\n"
+            "Preview only; never part of the reel.")
+        self.zones_check.toggled.connect(lambda _checked: self._show_preview())
+        row.addWidget(self.zones_check)
         lay.addLayout(row)
         self.preview_label = QLabel()
         self.preview_label.setAlignment(Qt.AlignCenter)
@@ -810,20 +838,20 @@ class App(QMainWindow):
     def _build_right(self):
         box, lay = self._group("3 · Pick a look")
         self.preset_search = QLineEdit()
-        self.preset_search.setPlaceholderText("Search looks… (try “ash”)")
+        self.preset_search.setPlaceholderText("Search looks… (try “gold”)")
         self.preset_search.textChanged.connect(self._refresh_preset_cards)
         lay.addWidget(self.preset_search)
         chips = QGridLayout()
         chips.setSpacing(4)
         self._family_group = QButtonGroup(self)
-        for i, fam in enumerate(("all", "devotional", "print", "signal", "motion",
-                                 "glyph", "frame", "personal")):
-            btn = QPushButton(fam)
+        for i, (fam, label) in enumerate(FAMILIES):
+            btn = QPushButton(label)
+            btn.setProperty("family", fam)
             btn.setObjectName("chip")
             btn.setCheckable(True)
             btn.clicked.connect(lambda _=False, f=fam: self._set_family(f))
             self._family_group.addButton(btn)
-            chips.addWidget(btn, i // 4, i % 4)
+            chips.addWidget(btn, i // 5, i % 5)
             if fam == "all":
                 btn.setChecked(True)
         lay.addLayout(chips)
@@ -845,16 +873,16 @@ class App(QMainWindow):
         self.preset_info.setObjectName("muted")
         lay.addWidget(self.preset_info)
         row = QGridLayout()
-        for i, (text, slot) in enumerate((("Still preview", self.preview_still),
-                           ("Audition 6s", self.audition),
-                           ("Save current…", self.save_current_preset),
+        for i, (text, slot) in enumerate((("Refresh preview", self.preview_still),
+                           ("Render 6 s test", self.audition),
+                           ("Save as my look…", self.save_current_preset),
                            ("Import…", self.import_preset))):
             btn = QPushButton(text)
             btn.setMinimumWidth(0)
             btn.clicked.connect(slot)
             row.addWidget(btn, i // 2, i % 2)
         lay.addLayout(row)
-        box.setFixedWidth(330)
+        box.setFixedWidth(404)
         return box
 
     def _build_bottom(self):
@@ -953,8 +981,12 @@ class App(QMainWindow):
         self.length_spin.setValue(int(secs))
 
     def _sync_len_chips(self, value):
+        # An exclusive group refuses to uncheck its last button, which would
+        # leave a chip lit for a length that is no longer selected.
+        self._len_group.setExclusive(False)
         for secs, chip in self._len_chips.items():
             chip.setChecked(secs == value)
+        self._len_group.setExclusive(True)
 
     def _set_preview_mode(self, mode):
         self._preview_mode = mode
@@ -983,8 +1015,8 @@ class App(QMainWindow):
             # Suggest a background only when a photo is loaded; rendering must
             # not undo a choice the user made afterwards.
             self._set_bg(self._analysis["bg"])
-            if self._preset() is not None:
-                self.preview_still()
+            self._schedule_gallery()
+            self.preview_still()
         self._update_out_hint()
 
     def set_photo(self, path):
@@ -1049,13 +1081,27 @@ class App(QMainWindow):
         if pix is None:
             self.preview_label.setPixmap(QPixmap())
             self.preview_label.setText(
-                "No styled still yet — press “Still preview”"
+                "No styled still yet. Pick a look on the right."
                 if still and self.photo_pixmap is not None else self.EMPTY_PREVIEW)
             return
         self.preview_label.setText("")
         size = self.preview_label.contentsRect().size()
-        self.preview_label.setPixmap(
-            pix.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        shown = pix.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if still and self.zones_check.isChecked():
+            self._shade_zones(shown)
+        self.preview_label.setPixmap(shown)
+
+    @staticmethod
+    def _shade_zones(pix):
+        """Shade the bands Instagram covers with its own interface."""
+        w, h = pix.width(), pix.height()
+        top, bottom, rail = round(h * SAFE_TOP), round(h * SAFE_BOTTOM), round(w * 0.86)
+        painter = QPainter(pix)
+        shade = QColor(255, 60, 60, 70)
+        painter.fillRect(QRect(0, 0, w, top), shade)
+        painter.fillRect(QRect(0, bottom, w, h - bottom), shade)
+        painter.fillRect(QRect(rail, h // 2, w - rail, bottom - h // 2), shade)
+        painter.end()
 
     def _analyze(self, path):
         self._clear_analysis()
@@ -1113,6 +1159,9 @@ class App(QMainWindow):
         if self._last_style is None or \
                 self.length_spin.value() == STYLE_SECONDS[self._last_style]:
             self.length_spin.setValue(target)
+        if self._last_style == "line" and not line:
+            # Line reveal has its own presets; come back to the look in use.
+            self._selected_preset = self._glyph_look
         self._last_style = style
         self.face_row.setVisible(line)
         self.style_hint.setText(
@@ -1125,6 +1174,7 @@ class App(QMainWindow):
         self._refresh_preset_cards()
         self._update_out_hint()
         self._update_fx_summary()
+        self._on_background_changed()
 
     def _sync_depth(self, *_args):
         line = self._style() == "line"
@@ -1225,17 +1275,33 @@ class App(QMainWindow):
             self.look_summary.setText(str(exc))
 
     def edit_look(self):
-        LookDialog(self, self.look_values, self._apply_look_values).exec()
+        try:
+            values = self._effective_look_values()
+        except StudioError as exc:
+            QMessageBox.warning(self, "Look", str(exc))
+            return
+        LookDialog(self, values, self._apply_edited_look).exec()
+
+    def _apply_edited_look(self, values):
+        # The dialog holds the whole look.  Leaving the preset selected as well
+        # would undo any value that was set back to its engine default.
+        self._apply_look_values(values)
+        if self._preset() is not None:
+            source = _look_title(self._selected_preset)
+            self._select_preset(DEFAULT_PRESET, f"Custom look, based on {source}")
+        elif self.photo_pixmap is not None:
+            self.preview_still()
 
     # -- preset cards ---------------------------------------------------------------
     def _set_family(self, family):
         self._family = family
         for btn in self._family_group.buttons():
-            btn.setChecked(btn.text() == family)
+            btn.setChecked(btn.property("family") == family)
         self._refresh_preset_cards()
 
     def refresh_preset_menu(self):
-        """Keep cards in sync after import/save (name kept for old callers)."""
+        """Reload preset files after import/save (name kept for old callers)."""
+        self._catalog_style = None
         self._refresh_preset_cards()
 
     def _refresh_preset_cards(self):
@@ -1247,51 +1313,181 @@ class App(QMainWindow):
                 item.widget().hide()
                 item.widget().deleteLater()
         style = "reveal" if self._style() == "line" else "glyph"
-        self._catalog = preset_lab.preset_catalog(style)
+        if self._catalog_style != style:
+            # Reading every preset file on each search keystroke is wasteful.
+            self._catalog = preset_lab.preset_catalog(style)
+            self._catalog_style = style
         if self._selected_preset != DEFAULT_PRESET and self._selected_preset not in {
                 it["name"] for it in self._catalog}:
             self._selected_preset = DEFAULT_PRESET
             self.preset_info.setText("")
+        for it in self._catalog:
+            if it["name"] == self._selected_preset:
+                self.preset_info.setText(it["intent"] or it["description"])
         query = self.preset_search.text().strip().lower()
         items = [it for it in self._catalog
-                 if (self._family in ("all", it["family"]))
+                 if (self._family in ("all", it["family"])
+                     or (self._family == "best" and "best" in it["tags"]))
                  and (not query or query in it["name"].lower()
                       or query in " ".join(it["tags"]).lower()
                       or query in (it["intent"] or it["description"]).lower())]
-        cards = [("default", "personal", "Engine defaults — no preset file")]
-        cards += [(it["name"], it["family"], it["intent"] or it["description"])
-                  for it in items]
+        cards = [(it["name"], it["family"], it["intent"] or it["description"])
+                 for it in items]
+        if self._family in ("all", "personal") and not query:
+            cards.append((DEFAULT_PRESET, "personal",
+                          "No look: plain engine defaults plus your Advanced settings"))
         for i, (name, family, desc) in enumerate(cards):
-            card = QPushButton()
+            card = QToolButton()
+            card.setObjectName("card")
             card.setCheckable(True)
             card.setChecked(name == self._selected_preset)
-            color = FAMILY_COLORS.get(family, "#3a3a46")
-            card.setStyleSheet(
-                f"QPushButton {{ text-align:left; padding:7px 10px; font-size:12px;"
-                f" background:{FIELD}; color:{TEXT}; border:2px solid {BORDER};"
-                f" border-left:6px solid {color}; border-radius:8px; }}"
-                f"QPushButton:hover {{ border-color:{MUTED}; border-left-color:{color}; }}"
-                f"QPushButton:checked {{ background:{color}; border-color:{ACCENT}; }}")
-            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-            card.setMinimumWidth(0)
-            card.setText(f"{name}\n{family}")
+            if style == "glyph":
+                card.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+                card.setIconSize(THUMB)
+                card.setIcon(self._thumb_icon(name))
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            card.setText(_look_title(name))
             card.setToolTip(desc or name)
             card.clicked.connect(lambda _=False, n=name, d=desc, f=family:
                                  self._select_preset(n, d, f))
-            self._cards_grid.addWidget(card, i // 2, i % 2)
+            self._cards_grid.addWidget(card, i // GALLERY_COLUMNS, i % GALLERY_COLUMNS)
             card._preset_name = name
         self._card_buttons = [self._cards_grid.itemAt(i).widget()
                               for i in range(self._cards_grid.count())]
         self._update_out_hint()
 
+    # -- look thumbnails --------------------------------------------------------
+    def _thumb_icon(self, name):
+        if name not in self._thumbs:
+            pix = QPixmap()
+            if self._thumb_dir is not None:
+                pix.load(str(self._thumb_dir / f"{name}.png"))
+            if pix.isNull():
+                pix = QPixmap(THUMB)
+                pix.fill(QColor("#0b0b0f"))
+                return QIcon(pix)  # not cached: the real one is on its way
+            # Crop to the upper part, where the face is.
+            height = round(pix.width() * THUMB.height() / THUMB.width())
+            pix = pix.copy(0, round((pix.height() - height) * 0.35), pix.width(), height)
+            self._thumbs[name] = QIcon(pix.scaled(
+                THUMB * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        return self._thumbs[name]
+
+    def _on_background_changed(self, *_args):
+        if self.photo_pixmap is not None:
+            self._schedule_gallery()
+            self.preview_still()
+
+    def _schedule_gallery(self):
+        """Restart the thumbnails shortly; several changes in a row cost one run."""
+        self._gallery_timer.start()
+
+    def _stop_gallery(self):
+        self._gallery_job += 1  # late messages from the old worker are ignored
+        proc, self._gallery_proc = self._gallery_proc, None
+        if proc is not None and proc.poll() is None:
+            proc.kill()  # a single process without children
+
+    def _start_gallery(self):
+        """Render every look on the current photo in one background process."""
+        self._stop_gallery()
+        if self._preview_busy:
+            # The preview comes first, and leaves its cutout for this to reuse.
+            self._gallery_timer.start()
+            return
+        source = self._image_path()
+        if self._style() == "line" or not source or not Path(source).is_file():
+            return
+        try:
+            key = repr((_analysis_key(source), self._bg()))
+        except (OSError, RuntimeError):
+            return
+        folder = self._preview_dir / "thumbs" / hashlib.sha1(key.encode()).hexdigest()[:16]
+        if folder != self._thumb_dir:
+            self._thumb_dir = folder
+            self._thumbs = {}
+            for card in self._card_buttons:
+                card.setIcon(self._thumb_icon(card._preset_name))
+        names = [item["name"] for item in self._catalog] + [DEFAULT_PRESET]
+        names.sort(key=lambda name: name != self._selected_preset)
+        names = [name for name in names if not (folder / f"{name}.png").is_file()]
+        if not names:
+            return
+        cmd = [*studio_runtime.renderer_command("gallery", script=BASE / "gallery.py"),
+               str(resolve_path(source)), "--bg", self._bg(), "--out", str(folder),
+               "--cache", str(self._preview_dir), "--presets", ",".join(names)]
+        kwargs = renderer_popen_kwargs(cwd=BASE)
+        if sys.platform == "win32":
+            # Never compete with the preview, a render, or the desktop.
+            kwargs["creationflags"] |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        try:
+            proc = subprocess.Popen(cmd, **kwargs)
+        except OSError as exc:
+            self.log_line(f"Could not start look thumbnails: {exc}")
+            return
+        self._gallery_proc = proc
+        job = self._gallery_job
+
+        def read():
+            with proc.stdout:
+                for line in proc.stdout:
+                    self._gallery_q.put((job, line.strip()))
+            proc.wait()
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def _poll_gallery(self):
+        try:
+            while True:
+                job, line = self._gallery_q.get_nowait()
+                if job != self._gallery_job:
+                    continue
+                kind, _, name = line.partition(" ")
+                if kind == "thumb":
+                    for card in self._card_buttons:
+                        if card._preset_name == name:
+                            card.setIcon(self._thumb_icon(name))
+                elif kind in ("failed", "error:"):
+                    self.log_line(f"Look thumbnail: {line}")
+        except queue.Empty:
+            pass
+
+    def _show_thumb_as_still(self):
+        """Show the small render at once while the full-size still is made."""
+        path = self._thumb_dir / f"{self._selected_preset}.png" if self._thumb_dir else None
+        pix = QPixmap(str(path)) if path is not None and path.is_file() else QPixmap()
+        if self._style() == "glyph" and not pix.isNull():
+            self.still_pixmap = pix
+            self._set_preview_mode("still")
+
     def _select_preset(self, name, desc="", family="personal"):
         self._selected_preset = name
+        if self._style() == "glyph":
+            self._glyph_look = name
+            try:
+                studio_settings.remember_preset(name)
+            except StudioError as exc:
+                self.log_line(f"Could not save the chosen look: {exc}")
         for btn in getattr(self, "_card_buttons", []):
             btn.setChecked(getattr(btn, "_preset_name", "") == name)
-        self.preset_info.setText(f"{family} · {desc}" if desc else family)
+        self.preset_info.setText(desc or family)
         self._update_out_hint()
         if self._image_path() and Path(self._image_path()).is_file():
+            self._show_thumb_as_still()
             self.preview_still()
+
+    def _effective_look_values(self):
+        """The full look on screen: the selected preset plus Advanced changes."""
+        if self._preset() is None:
+            return dict(self.look_values)
+        defaults, _ = render_preset.load_render_preset(self._preset(), style="glyph")
+        base = {key: value for key, value in defaults.items()
+                if key in ("glow", "look") or key in render_preset._LOOK_KEYS}
+        values = look.values_from_look(look.look_from_values(base))
+        plain = look.values_from_look(look.DEFAULT_LOOK)
+        own = look.values_from_look(look.look_from_values(self.look_values))
+        values.update({key: value for key, value in own.items() if value != plain[key]})
+        return values
 
     def _require_photo(self):
         path = self._image_path()
@@ -1348,7 +1544,7 @@ class App(QMainWindow):
             return
         self._preview_busy = True
         self._set_preview_mode("still")
-        self.preview_state.setText(f"Rendering still for {self._selected_preset}…")
+        self.preview_state.setText(f"Rendering {_look_title(self._selected_preset)}…")
         self._run_still(cmd, target, "preview")
 
     def save_still(self):
@@ -1392,8 +1588,12 @@ class App(QMainWindow):
                 "Switch to Glyph loop before saving a v2 preset.")
             return
         try:
-            values = dict(self.look_values)
-            values.update(self._fx_values())
+            values = self._effective_look_values()
+            plain = look.values_from_look(look.DEFAULT_LOOK)
+            values.update({key: value for key, value in self._fx_values().items()
+                           if value != plain[key]})
+            # Presets are portable, so they may not name local files.
+            values.update(depth_model="", audio="")
             render = {"seconds": float(self.length_spin.value()), "seed": 1234,
                       "margin": 0.06, "safe_area": True, "bg": self._bg(),
                       "crf": 18, "reveal": float(self.reveal_spin.value()),
@@ -1415,7 +1615,8 @@ class App(QMainWindow):
         except (StudioError, OSError, ValueError) as exc:
             QMessageBox.warning(self, "Save preset", str(exc))
             return
-        self._refresh_preset_cards()
+        self.refresh_preset_menu()
+        self._schedule_gallery()
         self.log_line(f"Saved preset {saved.name}")
 
     def import_preset(self):
@@ -1428,7 +1629,8 @@ class App(QMainWindow):
         except (StudioError, OSError, ValueError) as exc:
             QMessageBox.warning(self, "Import preset", str(exc))
             return
-        self._refresh_preset_cards()
+        self.refresh_preset_menu()
+        self._schedule_gallery()
         self.log_line(f"Imported {dest.name}")
 
     # -- output hint ------------------------------------------------------------------
@@ -1619,6 +1821,8 @@ class App(QMainWindow):
 
     def closeEvent(self, event):
         if not self.running:
+            self._gallery_timer.stop()
+            self._stop_gallery()
             shutil.rmtree(self._preview_dir, ignore_errors=True)
             super().closeEvent(event)
             return
@@ -1646,6 +1850,7 @@ class App(QMainWindow):
         except queue.Empty:
             pass
         self._flush_log()
+        self._poll_gallery()
         self._poll_still()
 
     def _poll_still(self):
@@ -1668,7 +1873,7 @@ class App(QMainWindow):
                     self._set_preview_mode("still")
                     self.preview_state.setText(
                         f"Saved: {payload}" if kind == "saved"
-                        else f"Preview · {self._selected_preset}")
+                        else f"{_look_title(self._selected_preset)} · full-size still")
                     self.log_line(f"Still: {payload}")
         except queue.Empty:
             pass

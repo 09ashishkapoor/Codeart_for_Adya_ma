@@ -62,6 +62,55 @@ class QtWindowTests(unittest.TestCase):
         self.assertNotIn("kali-yantra", names)
         win._set_family("all")
 
+    def test_best_looks_lead_the_gallery_and_have_their_own_filter(self):
+        win = self.win
+        win._set_family("best")
+        best = [b._preset_name for b in win._card_buttons]
+        self.assertIn("sacred-script", best)
+        self.assertNotIn("xerox", best)
+        win._set_family("all")
+        self.assertEqual([b._preset_name for b in win._card_buttons][:len(best)], best)
+
+    def test_length_chip_only_lights_for_its_own_length(self):
+        win = self.win
+        win._set_length(10)
+        self.assertTrue(win._len_chips[10].isChecked())
+        win._set_length(5)
+        self.assertFalse(any(chip.isChecked() for chip in win._len_chips.values()))
+        win._set_length(10)
+
+    def test_effective_look_keeps_the_selected_preset(self):
+        win = self.win
+        previous, own = win._selected_preset, win.look_values
+        try:
+            win._selected_preset = "ink-scroll"
+            win.look_values = {**gui.look.default_values(), "sparks": "9"}
+            values = win._effective_look_values()
+            self.assertEqual(values["print"], "ink")   # from the preset
+            self.assertEqual(values["sparks"], "9")    # from Advanced
+            with mock.patch.object(gui.studio_settings, "remember_preset"):
+                win._apply_edited_look({**values, "lift": "0"})
+            # The edited look stands alone, so lift 0 is not undone by the preset.
+            self.assertIsNone(win._preset())
+            self.assertEqual(win._effective_look_values()["print"], "ink")
+            self.assertEqual(float(win._effective_look_values()["lift"]), 0.0)
+        finally:
+            win._selected_preset, win.look_values = previous, own
+            win._refresh_preset_cards()
+
+    def test_thumbnail_messages_from_an_old_photo_are_ignored(self):
+        win = self.win
+        with tempfile.TemporaryDirectory() as temp:
+            Image.new("RGB", (270, 480), "red").save(Path(temp) / "neon.png")
+            win._thumb_dir, win._thumbs = Path(temp), {}
+            win._gallery_q.put((win._gallery_job - 1, "thumb neon"))
+            win._poll_gallery()
+            self.assertNotIn("neon", win._thumbs)
+            win._gallery_q.put((win._gallery_job, "thumb neon"))
+            win._poll_gallery()
+            self.assertIn("neon", win._thumbs)
+            win._thumb_dir, win._thumbs = None, {}
+
     def test_photo_analysis_reuse_and_clear(self):
         win = self.win
         with tempfile.TemporaryDirectory() as temp:

@@ -30,6 +30,11 @@ def source_image(path: Path) -> Path:
     return path
 
 
+def preset_file(name) -> Path:
+    """Retired looks keep loading by name, so their files stay under test."""
+    return render_preset._resolve_path(name)[0]
+
+
 class Result:
     def __init__(self, returncode=0, stdout="", stderr=""):
         self.returncode = returncode
@@ -48,10 +53,10 @@ class DevotionalPresetTests(unittest.TestCase):
                 self.assertIn(defaults["mode"], ("braille", "ramp"))
                 self.assertIn(defaults["palette"], ("", "sindoor", "ash", "marigold"))
                 self.assertEqual(float(defaults["depth_defocus"]), 0.0)
-                raw = json.loads((ROOT / "presets" / f"{name}.json").read_text(encoding="utf-8"))
+                raw = json.loads(preset_file(name).read_text(encoding="utf-8"))
                 self.assertEqual(raw["version"], 2)
                 self.assertEqual(raw["style"], "glyph")
-                self.assertEqual(raw["family"], "devotional")
+                self.assertIn(raw["family"], ("devotional", "mono"))
                 self.assertFalse(raw["requires"]["depth_model"])
                 self.assertTrue(raw["look"])
 
@@ -68,7 +73,7 @@ class HeritagePresetTests(unittest.TestCase):
                 self.assertEqual(source["preset_version"], 2)
                 self.assertEqual(defaults["depth"], "off")
                 self.assertEqual(defaults["print"], "flat")
-                raw = json.loads((ROOT / "presets" / f"{name}.json").read_text(encoding="utf-8"))
+                raw = json.loads(preset_file(name).read_text(encoding="utf-8"))
                 self.assertEqual(raw["family"], "devotional")
                 for tag in ("heritage", "print", name):
                     self.assertIn(tag, raw["tags"])
@@ -94,7 +99,7 @@ class HeritagePresetTests(unittest.TestCase):
 
     @staticmethod
     def _inks(name):
-        raw = json.loads((ROOT / "presets" / f"{name}.json").read_text(encoding="utf-8"))
+        raw = json.loads(preset_file(name).read_text(encoding="utf-8"))
         inks = raw["look"]["inks"]
         if isinstance(inks, str):
             return [part for part in inks.split(",") if part.strip()]
@@ -109,7 +114,7 @@ class ThermalPresetTests(unittest.TestCase):
         self.assertEqual(defaults["print"], "thermal")
         self.assertEqual(defaults["camera"], "still")
         self.assertEqual(defaults["seconds"], 6.0)
-        raw = json.loads((ROOT / "presets" / "thermal-darshan.json").read_text(encoding="utf-8"))
+        raw = json.loads(preset_file("thermal-darshan").read_text(encoding="utf-8"))
         self.assertEqual(raw["family"], "print")
         self.assertEqual(raw["requires"], {"fonts": [], "depth_model": False})
         for tag in ("print", "thermal", "receipt", "paper", "darshan"):
@@ -132,7 +137,7 @@ class TextmodePresetTests(unittest.TestCase):
                 self.assertEqual(defaults["depth"], "off")
                 self.assertEqual(defaults["seconds"], 6.0)
                 self.assertIn(defaults["textmode"], ("teletext", "led"))
-                raw = json.loads((ROOT / "presets" / f"{name}.json").read_text(encoding="utf-8"))
+                raw = json.loads(preset_file(name).read_text(encoding="utf-8"))
                 self.assertEqual(raw["family"], "signal")
                 self.assertIn("textmode", raw["tags"])
                 self.assertIn(name.split("-")[0] if name == "led-matrix" else name, raw["tags"])
@@ -155,8 +160,8 @@ class LookSnapshotTests(unittest.TestCase):
         checked = 0
         for path in paths:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            if raw.get("version") != 2:
-                continue
+            if raw.get("version") != 2 or raw.get("family") == "personal":
+                continue  # looks saved from the GUI may predate newer options
             checked += 1
             with self.subTest(preset=path.stem):
                 self.assertIsInstance(raw.get("look"), dict)
@@ -168,7 +173,9 @@ class PresetLabTests(unittest.TestCase):
     def test_names_resolve_all_and_reject_blank(self):
         names = preset_lab.resolve_preset_names("all")
         for name in DEVOTIONAL:
-            self.assertIn(name, names)
+            if name != "cremation-ash":
+                self.assertIn(name, names)
+        self.assertNotIn("cremation-ash", names)  # retired, still loads by name
         self.assertEqual(
             preset_lab.resolve_preset_names("kali-yantra, sindoor-night,kali-yantra"),
             ["kali-yantra", "sindoor-night"],

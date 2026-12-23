@@ -102,13 +102,18 @@
     "custom_charset": "",
     "braille_dither": "0.0",
     "glyph_edges": "1.0",
-    "frame": "deco",
+    "frame": "none",
     "plate": "none",
     "typography": "default",
     "cover": "off",
     "accent": "off",
     "accent_seconds": "0.0",
-    "accent_position": "intro"
+    "accent_position": "intro",
+    "lift": "0.85",
+    "framing": "fill",
+    "underlay": "0.6",
+    "tone_invert": "on",
+    "glyph_lock": "on"
   },
   "overlay": {
     "title": "",

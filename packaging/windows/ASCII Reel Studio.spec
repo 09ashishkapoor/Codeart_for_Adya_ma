@@ -50,6 +50,7 @@ for distribution in (
 hiddenimports = [
     "ascii_reel",
     "reveal_reel",
+    "gallery",
     *collect_submodules("rembg.sessions"),
 ]
 
