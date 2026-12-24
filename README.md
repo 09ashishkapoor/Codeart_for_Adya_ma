@@ -22,8 +22,8 @@ There are 34 glyph looks plus line reveal, grouped as devotional, colour, mono, 
 
 ## Download for Windows
 
-**[Download ASCII Reel Studio v1.2.0](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/download/v1.2.0/ASCII-Reel-Studio-Setup-1.2.0.exe)** (451 MB) ·
-[Release notes](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/tag/v1.2.0)
+**[Download ASCII Reel Studio v1.2.1](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/download/v1.2.1/ASCII-Reel-Studio-Setup-1.2.1.exe)** (451 MB) ·
+[Release notes](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases/tag/v1.2.1)
 
 Everything is included, so there is nothing else to install.
 Once installed, the app works without an internet connection and needs about 1 GB of disk space.
@@ -41,7 +41,7 @@ The app does not upload your photos, and all of its code is here for anyone to r
 If you want to check that your download is genuine, run `Get-FileHash` on it in PowerShell and compare the SHA-256:
 
 ```text
-45CDC84617F315901DC25D612AC339966CD754F38C096EA032028B7A2371476D
+A128DB2DC7975948444A585387175131464172B217691EB6583C6B5408A6B193
 ```
 
 ### Please note
