@@ -56,9 +56,11 @@ _RAMPS = {
     "devanagari": " अआइईउऊऋएऐओऔकखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह",
 }
 
-#: Syllables of "जय माँ काली ॐ".  This set is laid out in reading order across
-#: each row instead of by density, so the words can actually be read.
-MANTRA = (" ", "ज", "य", "माँ", "का", "ली", "ॐ")
+#: "जय माँ आद्या" drawn once in Noto Sans Devanagari and sliced into cells, so it
+#: reads across each row.  Pillow on Windows cannot join letters: drawn from a
+#: font here, द्या would fall apart into द् and या.
+MANTRA_STRIP = Path(__file__).resolve().parent / "glyphs" / "salutation.png"
+MANTRA_CELLS = 6
 
 #: The studio's monospace font has no glyphs for these scripts.
 SCRIPT_FONTS = {
@@ -67,7 +69,6 @@ SCRIPT_FONTS = {
     "runes": ("seguihis.ttf", "seguisym.ttf", "NotoSansRunic-Regular.ttf",
               "DejaVuSans.ttf"),
 }
-SCRIPT_FONTS["mantra"] = SCRIPT_FONTS["devanagari"]
 
 #: Alphabets have no natural dark-to-light order; sort them by drawn ink.
 _SORT_BY_INK = {"runes", "devanagari"}
@@ -374,6 +375,22 @@ def _font_pack(
     )
 
 
+def _build_mantra(*, cell_width: int, cell_height: int) -> GlyphPack:
+    """An empty tile, the slices of the salutation, then unused edge tiles."""
+    try:
+        with Image.open(MANTRA_STRIP) as image:
+            strip = image.convert("L").resize(
+                (cell_width * MANTRA_CELLS, cell_height), Image.Resampling.LANCZOS)
+    except OSError as exc:
+        raise StudioError(f"could not read {MANTRA_STRIP}: {exc}") from exc
+    ramp_count = MANTRA_CELLS + 1
+    atlas = np.zeros((ramp_count + len(EDGE_CHARS), cell_height, cell_width), np.float32)
+    atlas[1:ramp_count] = np.stack(np.split(
+        np.asarray(strip, dtype=np.float32) / 255.0, MANTRA_CELLS, axis=1))
+    return GlyphPack(name="mantra", atlas=_readonly(atlas), ramp_count=ramp_count,
+                     edge_start=ramp_count, chars=(), fallback=None, warning="")
+
+
 def build_glyph_pack(
     name,
     *,
@@ -407,10 +424,13 @@ def build_glyph_pack(
     if name == "sextant":
         return _build_sextant(cell_width=cell_width, cell_height=cell_height)
 
+    if name == "mantra":
+        return _build_mantra(cell_width=cell_width, cell_height=cell_height)
+
     if name == "custom":
         glyphs = _read_custom(custom_path)
     else:
-        glyphs = MANTRA if name == "mantra" else tuple(_RAMPS[name])
+        glyphs = tuple(_RAMPS[name])
 
     return _font_pack(
         name,

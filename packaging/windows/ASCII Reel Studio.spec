@@ -15,7 +15,7 @@ ICON = Path(SPECPATH).resolve() / "ascii_reel_studio.ico"
 if not (ROOT / "studio_entry.py").is_file():
     raise SystemExit(f"repository root not found from spec directory: {SPECPATH}")
 
-datas = [(str(ROOT / "presets"), "presets")]
+datas = [(str(ROOT / "presets"), "presets"), (str(ROOT / "glyphs"), "glyphs")]
 
 # Sidecars hash the engine/shared source files for reproducibility. Keep those
 # files available beside the frozen modules so packaged renders write the same

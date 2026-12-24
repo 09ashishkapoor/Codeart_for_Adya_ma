@@ -1,4 +1,4 @@
-ASCII Reel Studio 1.2.0 for Windows
+ASCII Reel Studio 1.2.1 for Windows
 ===================================
 
 Everything is included. There is nothing else to install, and the app

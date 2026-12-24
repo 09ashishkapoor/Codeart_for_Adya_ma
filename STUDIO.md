@@ -464,7 +464,7 @@ the snapshot. The starting config line reports the preset name or file.
 Shipped looks, by the filter chip that shows them in the GUI:
 
 - **Best**: `living-color`, `sacred-script`, `blood-moon`, `temple-glow`, `bone-white`, `midnight-blue`, `ink-scroll`, `sindoor-press`, `marigold-poster`, `red-poster`.
-- **Devotional**: `sacred-script` (written in जय माँ काली ॐ), `blood-moon`, `temple-glow`, `ember-braille`, `marigold-rain`, `kali-yantra`, `sindoor-night`, `marigold-dawn`, `temple`, `kalighat`.
+- **Devotional**: `sacred-script` (written in जय माँ आद्या), `blood-moon`, `temple-glow`, `ember-braille`, `marigold-rain`, `kali-yantra`, `sindoor-night`, `marigold-dawn`, `temple`, `kalighat`.
 - **Colour**: `living-color`, `midnight-blue`, `neon`.
 - **Mono**: `bone-white`, `rune-stone`, `copper-plate`.
 - **Paper**: `ink-scroll`, `script-scroll`, `sindoor-press`, `indigo-press`, `marigold-poster`, `red-poster`, `riso-kali`, `xerox`, `newsprint`, `blueprint`, `tarot-ink`.

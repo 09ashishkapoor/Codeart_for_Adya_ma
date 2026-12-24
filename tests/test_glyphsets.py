@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+import glyphsets
 from glyphsets import (
     EDGE_CHARS,
     GLYPH_SETS,
@@ -61,6 +62,17 @@ class _BlankGlyphFont(ImageFont.ImageFont):
 
 
 class GlyphPackTests(unittest.TestCase):
+    def test_mantra_tiles_rejoin_into_the_drawn_salutation(self):
+        for width, height in ((14, 16), (7, 12)):
+            pack = glyphsets.build_glyph_pack(
+                "mantra", font=None, cell_width=width, cell_height=height)
+            line = np.concatenate(pack.atlas[1:pack.ramp_count], axis=1)
+            with Image.open(glyphsets.MANTRA_STRIP) as image:
+                drawn = image.convert("L").resize(line.shape[::-1], Image.Resampling.LANCZOS)
+            np.testing.assert_allclose(line, np.asarray(drawn) / 255.0, atol=1e-6)
+            self.assertFalse(pack.atlas[0].any())
+            self.assertEqual((pack.warning, pack.fallback), ("", None))
+
     @classmethod
     def setUpClass(cls):
         cls.font = make_font()
