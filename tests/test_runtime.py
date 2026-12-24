@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 import tempfile
 import types
@@ -87,6 +89,37 @@ class RuntimeCommandTests(unittest.TestCase):
                     studio_runtime.default_output_dir(root, frozen=True),
                     root / "Documents" / "ASCII Reel Studio",
                 )
+
+
+class BundledToolsTests(unittest.TestCase):
+    def _bundle(self, root):
+        suffix = ".exe" if os.name == "nt" else ""
+        for name in (f"ffmpeg/ffmpeg{suffix}", f"ffmpeg/ffprobe{suffix}", "u2net/u2net.onnx"):
+            path = root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"x")
+            path.chmod(0o755)
+
+    def test_packaged_app_prefers_its_own_ffmpeg_and_model(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(
+            os.environ, {"PATH": os.environ.get("PATH", ""), "U2NET_HOME": "elsewhere"},
+        ):
+            root = Path(temp).resolve()
+            self._bundle(root)
+            studio_runtime.use_bundled_tools(root)
+            for tool in ("ffmpeg", "ffprobe"):
+                self.assertEqual(Path(shutil.which(tool)).parent, root / "ffmpeg")
+            self.assertEqual(os.environ["U2NET_HOME"], str(root / "u2net"))
+            before = os.environ["PATH"]
+            studio_runtime.use_bundled_tools(root)
+            self.assertEqual(os.environ["PATH"], before)
+
+    def test_nothing_changes_without_bundled_files_or_from_source(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ):
+            before = dict(os.environ)
+            studio_runtime.use_bundled_tools(Path(temp))
+            studio_runtime.use_bundled_tools()
+            self.assertEqual(dict(os.environ), before)
 
 
 class EntryPointTests(unittest.TestCase):

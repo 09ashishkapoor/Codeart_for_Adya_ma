@@ -507,6 +507,8 @@ class App(QMainWindow):
         self._preview_mode = "photo"
         self._preview_busy = False
         self._preview_stale = False
+        self._preview_proc = None
+        self._closed = False
         import tempfile
         self._preview_dir = Path(tempfile.mkdtemp(prefix="ascii_preview_"))
         self._catalog = []
@@ -1081,8 +1083,9 @@ class App(QMainWindow):
         if pix is None:
             self.preview_label.setPixmap(QPixmap())
             self.preview_label.setText(
-                "No styled still yet. Pick a look on the right."
-                if still and self.photo_pixmap is not None else self.EMPTY_PREVIEW)
+                self.EMPTY_PREVIEW if not still or self.photo_pixmap is None
+                else "Preparing your preview…" if self._preview_busy
+                else "No styled still yet. Pick a look on the right.")
             return
         self.preview_label.setText("")
         size = self.preview_label.contentsRect().size()
@@ -1516,10 +1519,15 @@ class App(QMainWindow):
     def _run_still(self, cmd, target, kind):
         def work():
             try:
-                result = subprocess.run(
+                proc = subprocess.Popen(
                     cmd, **{**renderer_popen_kwargs(cwd=BASE), "bufsize": -1})
-                if result.returncode != 0 or not Path(target).is_file():
-                    detail = " ".join((result.stdout or "").split())[-600:]
+                if kind == "preview":
+                    self._preview_proc = proc
+                    if self._closed:
+                        proc.kill()
+                output, _ = proc.communicate()
+                if proc.returncode != 0 or not Path(target).is_file():
+                    detail = " ".join((output or "").split())[-600:]
                     raise StudioError(detail or "the renderer produced no image")
                 self._still_q.put((kind, str(target)))
             except Exception as exc:  # GUI boundary
@@ -1823,6 +1831,9 @@ class App(QMainWindow):
         if not self.running:
             self._gallery_timer.stop()
             self._stop_gallery()
+            self._closed = True
+            if self._preview_proc is not None and self._preview_proc.poll() is None:
+                self._preview_proc.kill()  # nobody is left to see it
             shutil.rmtree(self._preview_dir, ignore_errors=True)
             super().closeEvent(event)
             return
@@ -1864,6 +1875,7 @@ class App(QMainWindow):
                         self.preview_still()
                         continue
                 if kind in ("error", "preview_error"):
+                    self._show_preview()
                     self.preview_state.setText(f"Still failed: {payload}")
                     self.log_line(f"Still failed: {payload}")
                 else:

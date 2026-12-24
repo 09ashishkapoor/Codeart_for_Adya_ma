@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -16,6 +17,26 @@ def is_frozen() -> bool:
     """Return whether this process is running from a packaged executable."""
 
     return bool(getattr(sys, "frozen", False))
+
+
+def use_bundled_tools(bundle=None) -> None:
+    """Point this process and its children at the packaged FFmpeg and u2net model.
+
+    The bundled copies win over anything installed on the PC, so every install
+    behaves the same. Source checkouts are left alone.
+    """
+
+    if bundle is None:
+        if not is_frozen():
+            return
+        bundle = sys._MEIPASS
+    ffmpeg = Path(bundle) / "ffmpeg"
+    paths = os.environ.get("PATH", "").split(os.pathsep)
+    if ffmpeg.is_dir() and str(ffmpeg) not in paths:
+        os.environ["PATH"] = os.pathsep.join([str(ffmpeg), *paths])
+    u2net = Path(bundle) / "u2net"
+    if (u2net / "u2net.onnx").is_file():
+        os.environ["U2NET_HOME"] = str(u2net)
 
 
 def renderer_command(style, *, python_path=None, script=None, frozen=None) -> list[str]:

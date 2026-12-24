@@ -1,4 +1,4 @@
-# ASCII Reel Studio
+# ASCII Reel Studio guide
 
 ASCII Reel Studio turns a photo into a vertical, silent H.264 reel at 1080 × 1920 and 30 fps. It offers two styles:
 
@@ -11,11 +11,11 @@ The GUI needs Python and PySide6 (Qt, pip-installed via requirements.txt); both 
 
 Run the commands below from the repository root. Python **3.10 or newer** is required.
 
-**Windows installer:** the packaged build includes Python and all Python
-dependencies, so the target PC only needs FFmpeg/FFprobe on `PATH` (with
-`libx264`). Build the per-user installer with the scripts in
-[packaging/windows](packaging/windows/README.md), then copy the single Setup
-executable to the other PC.
+**Windows installer:** the packaged build includes everything: Python, FFmpeg,
+and the cut-out and depth models. It is tested on Windows 11 only. Download it from the
+[releases page](https://github.com/09ashishkapoor/Codeart_for_Adya_ma/releases)
+and skip the rest of this section. To build it yourself, see
+[packaging/windows](packaging/windows/README.md).
 
 ### 1. Install Python and external tools
 
@@ -88,7 +88,7 @@ required to launch the studio or render glyph/line defaults:
 python -m pip install -r requirements-optional.txt
 ```
 
-The first `--bg auto` render without a usable cached cutout downloads the default **u2net** model. That first run needs internet access, enough disk space, and possibly several minutes. Model files are cached outside the repository: current rembg versions, including 2.0.87 here, use `~/.rembg/models/u2net/u2net.onnx` (`%USERPROFILE%\.rembg\models\u2net\u2net.onnx` on Windows); older versions or configurations may use `~/.u2net`.
+The first `--bg auto` render without a usable cached cutout downloads the default **u2net** model. That first run needs internet access, enough disk space, and possibly several minutes. Model files are cached outside the repository: current rembg versions use `~/.rembg/models/u2net/u2net.onnx` (`%USERPROFILE%\.rembg\models\u2net\u2net.onnx` on Windows); older versions or configurations may use `~/.u2net`.
 
 For an offline first run, use `--bg key` with a photo that already has a black background. A missing `rembg` package or failed model download does not affect Keep photo rendering or GUI startup.
 
@@ -111,7 +111,7 @@ python ascii_gui.py
 
 Choose a source image and output folder, select **Keep photo** or **Cut out**, pick **Glyph art** or **Line reveal**, set the duration and reveal focus, then press **Render reel**. Use Keep photo for photos already isolated on black; Cut out is usually better for ordinary light-background photos but needs the optional package and first-run model download.
 
-**Glyph FX** (glyph only, under the preview) controls the glyph language and depth:
+**Glyph FX** (glyph only; turn on **Advanced** to see it) controls the glyph language and depth:
 
 - **Mode** — `braille` (default) or `ramp` for ASCII characters.
 - **Depth** — when checked, the strength, focus, defocus (default 0 = sharp),
@@ -335,7 +335,8 @@ python ascii_reel.py "photo.jpg" --texture dither --palette ash \
 ### Depth camera (glyph)
 
 Depth inference is opt-in and needs a local ONNX model; the studio never
-downloads one. Recommended: **Depth Anything V2 Small**
+downloads one. The Windows installer already includes it, so the steps below are
+only for running from source. Recommended: **Depth Anything V2 Small**
 (Apache-2.0, ~99 MB ONNX, 518×518, ImageNet RGB). Install
 `requirements-optional.txt`, then download the model once:
 
@@ -413,7 +414,7 @@ python ascii_reel.py "path/to/photo.jpg" -o "out/reveal05.mp4" --reveal 0.5 --fo
 
 - `--reveal SECONDS` — `0` (default, off) to 60. `0.5` means the reveal completes in half a second.
 - `--focus FX,FY` — reveal origin as frame fractions (default `0.5,0.36`, the face).
-- The GUI exposes this as **REVEAL INTRO** (glyph only).
+- The GUI exposes this as **Reveal intro** under **Advanced** (glyph only).
 - A reveal makes the clip a one-shot: it starts black and ends on the finished glyph art, so
   it no longer returns to the opening frame. Without `--reveal`, glyph art stays a seamless loop.
 - Preview renders use real reveal time, so a clip shorter than the reveal ends mid-reveal.
@@ -578,7 +579,7 @@ Expected setup and input failures are reported concisely and return a nonzero ex
 | `--depth on` reports no model configured | Install `onnxruntime`, then pass `--depth-model PATH` or set `ASCII_STUDIO_DEPTH_MODEL` to a local ONNX file. |
 | `--audio` reports librosa missing | Install `librosa`; audio beat maps also require a one-shot `--reveal`. |
 | Batch manifest missing | The batch runner writes `manifest.json`/`manifest.csv` into the chosen output folder even when some items fail. |
-| GUI cannot open a display / Tcl error | Run on a desktop with a working Tcl/Tk installation. Over SSH or on a headless machine, use the CLI renderers. |
+| GUI cannot open a display / Qt platform plugin error | Run in a desktop session. Over SSH or on a headless machine, use the CLI renderers. |
 | A render fails after starting | Read the final concise error. Fix the input, disk-space, permission, or FFmpeg problem; the transactional encoder leaves the previous final MP4 intact. |
 
 ## Tests

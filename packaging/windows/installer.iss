@@ -1,5 +1,5 @@
 #define MyAppName "ASCII Reel Studio"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "Ashish Kapoor"
 #define MyAppExeName "ASCII Reel Studio.exe"
 #define MyAppId "{{E3AAADF1-650F-459E-9AB9-9FFACE3EC719}"
@@ -14,6 +14,7 @@ DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
+LicenseFile=BEFORE-YOU-INSTALL.txt
 PrivilegesRequired=lowest
 OutputDir=..\..\dist\installer
 OutputBaseFilename=ASCII-Reel-Studio-Setup-{#MyAppVersion}
@@ -36,9 +37,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\..\dist\ASCII Reel Studio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "README-WINDOWS.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 
 [InstallDelete]
-Type: files; Name: "{app}\LICENSE.txt"
 ; Looks retired in 1.1.0. They now ship in presets\retired.
 Type: files; Name: "{app}\_internal\presets\teletext.json"
 Type: files; Name: "{app}\_internal\presets\led-matrix.json"

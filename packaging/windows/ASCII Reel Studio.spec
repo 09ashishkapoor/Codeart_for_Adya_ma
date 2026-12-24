@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller onedir specification for ASCII Reel Studio."""
 
-from importlib.metadata import PackageNotFoundError
+import sys
+from importlib.metadata import PackageNotFoundError, distributions
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
@@ -22,12 +23,35 @@ datas = [(str(ROOT / "presets"), "presets")]
 for source_name in ("ascii_reel.py", "reveal_reel.py", "studio_common.py"):
     datas.append((str(ROOT / source_name), "."))
 
-# The depth model is a local, git-ignored asset. Include any model present at
-# build time so depth works out of the box; the build still succeeds without it.
-models_dir = ROOT / "models"
-if models_dir.is_dir():
-    for model in sorted(models_dir.glob("*.onnx")):
-        datas.append((str(model), "models"))
+# Downloaded and checksum-verified by fetch-assets.ps1. A release without any of
+# these would send people hunting for extra downloads, so a missing one is fatal.
+ASSETS = ROOT / "build" / "assets"
+for asset, folder in (
+    ("ffmpeg/ffmpeg.exe", "ffmpeg"),
+    ("ffmpeg/ffprobe.exe", "ffmpeg"),
+    ("ffmpeg/LICENSE", "licenses/ffmpeg"),
+    ("ffmpeg/README.txt", "licenses/ffmpeg"),
+    ("u2net/u2net.onnx", "u2net"),
+    ("models/depth_anything_v2_small.onnx", "models"),
+):
+    if not (ASSETS / asset).is_file():
+        raise SystemExit(f"missing {ASSETS / asset}; run packaging/windows/fetch-assets.ps1")
+    datas.append((str(ASSETS / asset), folder))
+
+# Licence texts for everything redistributed in the bundle.
+for text in sorted((Path(SPECPATH).resolve() / "licenses").glob("*.txt")):
+    datas.append((str(text), "licenses"))
+datas.append((str(Path(sys.base_prefix) / "LICENSE.txt"), "licenses/python"))
+BUILD_ONLY = {"pip", "setuptools", "pyinstaller", "pyinstaller-hooks-contrib",
+              "altgraph", "pefile", "pywin32-ctypes"}
+for dist in distributions():
+    if dist.name.lower() in BUILD_ONLY:
+        continue
+    for file in dist.files or ():
+        if file.name.lower().startswith(("license", "licence", "copying", "notice")) \
+                and file.suffix.lower() in ("", ".txt", ".md", ".rst"):
+            datas.append((str(dist.locate_file(file)),
+                          str(Path("licenses") / dist.name / file.parent.name)))
 
 # Preserve package version metadata for reproducible-render sidecars.
 for distribution in (

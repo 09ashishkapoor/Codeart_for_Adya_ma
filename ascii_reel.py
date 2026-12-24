@@ -72,6 +72,7 @@ from studio_common import (
     load_rgba,
     normalize_luminance,
     refine_cutout,
+    load_rembg,
     require_ffmpeg,
     resolve_frame_count,
     source_descriptor,
@@ -1398,9 +1399,7 @@ def _resolve_seed(value):
 def _rembg_session():
     """Build the rembg model session once per process."""
 
-    from rembg import new_session
-
-    return new_session(CUTOUT_MODEL_NAME)
+    return load_rembg().new_session(CUTOUT_MODEL_NAME)
 
 
 def _supports_rembg_session(remove_fn):
@@ -1427,7 +1426,7 @@ def _remove_background(source):
     """
 
     try:
-        from rembg import remove
+        remove = load_rembg().remove
     except ImportError as exc:
         detail = str(exc).strip() or exc.__class__.__name__
         raise StudioError(f"--bg auto requires rembg: {detail}") from exc

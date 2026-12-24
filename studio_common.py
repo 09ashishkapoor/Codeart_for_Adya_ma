@@ -503,6 +503,30 @@ def _distribution_version(distributions) -> str | None:
     return None
 
 
+def load_rembg():
+    """Import rembg without its slow first-run compile step.
+
+    rembg imports pymatting, which compiles its numba functions as it loads:
+    minutes of silence on a new PC. Only alpha matting needs them, and the studio
+    never uses that. The switch is restored because librosa relies on numba.
+    """
+
+    if "rembg" not in sys.modules:
+        try:
+            from numba import config
+        except ImportError:
+            config = None
+        if config is not None:
+            previous, config.DISABLE_JIT = config.DISABLE_JIT, 1
+            try:
+                import rembg  # noqa: F401
+            finally:
+                config.DISABLE_JIT = previous
+    import rembg
+
+    return rembg
+
+
 def cutout_cache_signature() -> dict:
     """Return the real cutout algorithm/model identity without importing rembg.
 
@@ -1814,7 +1838,7 @@ __all__ = [
     "ENGINE_VERSION", "GUI_MIN_SECONDS", "GUI_MAX_SECONDS", "FOCUS_MIN", "FOCUS_MAX",
     "MIN_CONTOUR_LEVELS", "MAX_CONTOUR_LEVELS", "MIN_CRF", "MAX_CRF",
     "StudioError", "validate_render_args", "resolve_frame_count", "require_ffmpeg",
-    "load_rgba", "source_descriptor", "file_sha256", "cutout_cache_signature",
+    "load_rgba", "source_descriptor", "file_sha256", "load_rembg", "cutout_cache_signature",
     "CutoutCache", "fit_subject", "subject_percentiles", "normalize_luminance",
     "load_font", "font_descriptor", "encode_video", "cleanup_temporary_videos",
     "output_artifact_paths", "unique_output_path",

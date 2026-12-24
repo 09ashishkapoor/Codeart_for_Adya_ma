@@ -26,6 +26,7 @@ def _configure_streams() -> None:
 
 
 def main(argv=None) -> int:
+    studio_runtime.use_bundled_tools()
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == [studio_runtime.RENDER_SWITCH]:
         _configure_streams()

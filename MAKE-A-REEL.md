@@ -1,6 +1,8 @@
 # Make a reel in ten steps
 
-One page for future you. Full flag reference: [STUDIO.md](STUDIO.md).
+The command-line workflow on one page.
+Using the Windows app instead? Start with the [README](README.md#make-your-first-reel).
+Full flag reference: [STUDIO.md](STUDIO.md).
 
 1. **Set up once.** Python 3.10+, FFmpeg with libx264, then
    `python -m pip install -r requirements.txt`. Add
@@ -30,12 +32,10 @@ One page for future you. Full flag reference: [STUDIO.md](STUDIO.md).
    ~30 MB. The encoder verifies all of these before the file is published.
 9. **Batch the library.** In the GUI use **Batch queue…** (add images/folder,
    reorder, preset, start). Or drive `batch.run_batch` directly. Every batch
-   writes `manifest.json` and `manifest.csv` next to the outputs. Batch mode
-   caps the renderer plus its ffmpeg child at 30% of total machine CPU via a
-   Windows Job Object from just after the renderer process is spawned (the
-   small startup window before assignment is accepted); if the cap cannot be
-   applied, the item still renders and a `warning: batch CPU cap ...` line is
-   recorded in its manifest log and the batch dialog log.
+   writes `manifest.json` and `manifest.csv` next to the outputs. On Windows,
+   a batch uses at most 30% of the CPU by default; change it with the **CPU limit**
+   slider. If the limit cannot be applied, the item still renders and the batch log
+   shows a warning.
 10. **Reproduce later.** Keep the source photo and the exact flags or preset
     together. The starting config line reports the resolved render settings.
 
@@ -54,7 +54,7 @@ python ascii_reel.py "photo.jpg" --bg auto --depth on \
 # etched still for review
 python ascii_reel.py "photo.jpg" --preset copper-plate --still 3 -o "out/copper.png"
 
-# compare six devotional looks before committing
+# compare every look before committing
 python preset_lab.py "photo.jpg" --preset-sheet all -o "out/looks.png"
 
 # devotional loop

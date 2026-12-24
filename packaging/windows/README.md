@@ -1,19 +1,18 @@
 # Windows packaging
 
 This folder builds a per-user Windows installer for ASCII Reel Studio. The
-target PC does **not** need Python or pip. It does need `ffmpeg` and `ffprobe`
-on `PATH`, with the `libx264` encoder available.
+target PC does **not** need Python, FFmpeg, or an internet connection.
+Releases are tested on Windows 11 only.
 
 ## What is bundled
 
 - The current PySide6 GUI, both render engines, and all JSON presets.
 - Python 3.12 (the interpreter used for the build), NumPy, Pillow, OpenCV,
   PySide6, rembg, and ONNX Runtime.
-- Any `models/*.onnx` present at build time (the local depth model is included
-  when present); ffmpeg and ffprobe are intentionally not bundled.
-- The Cut out u2net model is not embedded. As documented in
-  [STUDIO.md](../../STUDIO.md), rembg downloads it on first use; on the target
-  PC the default cache is `%USERPROFILE%\.rembg\models\u2net\u2net.onnx`.
+- FFmpeg and FFprobe with `libx264`, the u2net model for **Cut out**, and the
+  Depth Anything V2 Small model. The packaged app always uses these copies.
+- Licence texts, in `_internal\licenses`. If you change what is bundled, update
+  [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md).
 
 ## Build
 
@@ -38,15 +37,15 @@ Use `-Python <path>` to build with a virtual environment.
 
 The version comes from `MyAppVersion` in `installer.iss`.
 Build releases from a clean clone: everything in `presets/` is bundled, including looks you saved yourself.
-Copy the depth model into the clone's `models/` folder first, or the release ships without it.
+`fetch-assets.ps1` runs as part of the build. It downloads FFmpeg and both models (about 400 MB) into `build\assets` and checks each SHA-256.
+The text shown before installing is `BEFORE-YOU-INSTALL.txt`; it repeats `LICENSE`, so keep the two in step.
 
 ## Install and run
 
-Copy the single Setup executable to the other Windows PC and run it. It
+Run the Setup executable on the target PC. It
 installs for the current user under `%LOCALAPPDATA%\Programs\ASCII Reel Studio`
 and creates Start-menu (and optional desktop) shortcuts. No administrator
-rights are required. Use **Keep photo** for photos already on a black background;
-**Cut out** downloads the u2net model on first use unless its cache was copied.
+rights are required.
 
 The installer is not code-signed. Windows SmartScreen may show an unknown
 publisher warning until the executable is signed with a trusted certificate.

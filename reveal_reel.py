@@ -58,6 +58,7 @@ from studio_common import (
     load_font,
     load_rgba,
     refine_cutout,
+    load_rembg,
     require_ffmpeg,
     resolve_frame_count,
     unique_output_path,
@@ -171,9 +172,7 @@ def key_alpha(rgb: Image.Image) -> Image.Image:
 def _rembg_session():
     """Build the rembg model session once per process."""
 
-    from rembg import new_session
-
-    return new_session(CUTOUT_MODEL_NAME)
+    return load_rembg().new_session(CUTOUT_MODEL_NAME)
 
 
 def _supports_rembg_session(remove_fn: Callable) -> bool:
@@ -199,7 +198,7 @@ def _remove_background(source: Image.Image) -> Image.Image:
     """
 
     try:
-        from rembg import remove
+        remove = load_rembg().remove
     except ImportError as exc:  # pragma: no cover - depends on optional install
         detail = str(exc).strip() or exc.__class__.__name__
         raise StudioError(

@@ -56,6 +56,27 @@ class TempDirTestCase(unittest.TestCase):
         self.root = Path(self.temporary.name)
 
 
+class LoadRembgTests(unittest.TestCase):
+    def test_numba_compiling_is_off_only_while_rembg_loads(self):
+        config = SimpleNamespace(DISABLE_JIT=0)
+        seen = []
+
+        class Finder:
+            def find_spec(self, name, path=None, target=None):
+                if name == "rembg":
+                    seen.append(config.DISABLE_JIT)
+                    raise ImportError("no rembg here")
+
+        modules = {k: v for k, v in sc.sys.modules.items() if k != "rembg"}
+        modules["numba"] = SimpleNamespace(config=config)
+        with patch.dict(sc.sys.modules, modules, clear=True), \
+                patch.object(sc.sys, "meta_path", [Finder(), *sc.sys.meta_path]):
+            with self.assertRaises(ImportError):
+                sc.load_rembg()
+        self.assertEqual(seen, [1])
+        self.assertEqual(config.DISABLE_JIT, 0)
+
+
 class ValidationTests(unittest.TestCase):
     def test_valid_arguments_and_shared_constants(self):
         sc.validate_render_args(

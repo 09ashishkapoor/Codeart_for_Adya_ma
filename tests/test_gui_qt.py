@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -53,6 +54,22 @@ class QtWindowTests(unittest.TestCase):
         names = {getattr(b, "_preset_name", "") for b in win._card_buttons}
         self.assertIn("default", names)
         self.assertIn("kali-yantra", names)
+
+    def test_closing_stops_an_unfinished_preview(self):
+        _window()
+        with tempfile.TemporaryDirectory() as temp:
+            win = gui.App()
+            win.photo_pixmap = object()
+            win._preview_busy = True
+            win._set_preview_mode("still")
+            self.assertIn("Preparing", win.preview_label.text())
+            win._run_still([sys.executable, "-c", "import time; time.sleep(60)"],
+                           Path(temp) / "x.png", "preview")
+            deadline = time.monotonic() + 10
+            while win._preview_proc is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            win.close()
+            self.assertIsNotNone(win._preview_proc.wait(timeout=10))
 
     def test_family_filter_narrows_cards(self):
         win = self.win

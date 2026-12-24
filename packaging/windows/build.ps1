@@ -24,6 +24,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "Build dependencies are missing. Run: py -3 -m pip install -r packaging\windows\requirements-build.txt"
 }
 
+& (Join-Path $PSScriptRoot "fetch-assets.ps1")
+
 foreach ($target in @($distApp, $workPath)) {
     if (Test-Path -LiteralPath $target) {
         $resolved = (Resolve-Path -LiteralPath $target).Path
