@@ -1,4 +1,4 @@
-ASCII Reel Studio 1.2.1 for Windows
+ASCII Reel Studio 1.3.0 for Windows
 ===================================
 
 Everything is included. There is nothing else to install, and the app
@@ -14,7 +14,8 @@ Make your first reel
 5. Press "Render reel".
 
 Your videos are saved in the "ASCII Reel Studio" folder inside Documents.
-They have no sound, so add music in Instagram.
+They have no sound unless you choose a song under "Music", so you can
+also add music in Instagram.
 
 Please note
 -----------

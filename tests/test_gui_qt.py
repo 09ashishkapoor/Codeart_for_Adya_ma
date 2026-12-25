@@ -308,6 +308,155 @@ class BatchDialogSettingsTests(unittest.TestCase):
         self.assertIn("--overwrite", command)
 
 
+class BatchDialogLookTests(unittest.TestCase):
+    def setUp(self):
+        _window()  # ensures a QApplication exists
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.photos = [_make_photo(root, f"{name}.jpg") for name in "abc"]
+        self.planned = []
+
+        def runner(items, **kwargs):
+            self.planned = list(items)
+            self.previous = kwargs.get("previous")
+            return [{"index": n, "image": item.image.name, "look": item.look,
+                     "status": "failed" if n == 1 and not self.previous else "ok"}
+                    for n, item in enumerate(items)]
+
+        # Never touch the real settings file.
+        home = mock.patch.object(Path, "home", return_value=root)
+        home.start()
+        self.addCleanup(home.stop)
+        self.dialog = gui.BatchDialog(
+            None, images=self.photos, outdir=str(root / "out"), style="glyph",
+            seconds=6.0, bg="key", preset="neon", runner=runner)
+        self.addCleanup(self.dialog.close)
+        self.addCleanup(self.dialog._timer.stop)
+
+    def _rows(self):
+        widget = self.dialog.list_widget
+        return [widget.item(i).text() for i in range(widget.count())]
+
+    def _click(self, name):
+        item = self.dialog._look_items[name]
+        item.setSelected(not item.isSelected())
+
+    def test_looks_are_dealt_in_click_order_and_rendered_that_way(self):
+        dialog = self.dialog
+        self._click("xerox")
+        self._click("blood-moon")
+        self._click("neon")  # taken out again
+        self.assertEqual(dialog._looks, ["xerox", "blood-moon"])
+        self.assertEqual(self._rows(), [
+            "a.jpg   →   Xerox", "b.jpg   →   Blood moon", "c.jpg   →   Xerox"])
+
+        self._run(dialog._start)
+        self.assertEqual([(item.image.name, item.look) for item in self.planned], [
+            ("a.jpg", "xerox"), ("b.jpg", "blood-moon"), ("c.jpg", "xerox")])
+
+    def _run(self, start):
+        start()
+        deadline = time.monotonic() + 10
+        while self.dialog._running and time.monotonic() < deadline:
+            self.dialog._poll()
+            time.sleep(0.01)
+        self.assertFalse(self.dialog._running)
+
+    def test_every_look_mode_and_own_choices_reach_the_plan(self):
+        dialog = self.dialog
+        self._click("xerox")
+        dialog.every_btn.setChecked(True)
+        dialog.list_widget.item(1).setSelected(True)
+        for combo, value in ((dialog.own_look, "aarti"), (dialog.own_bg, "auto")):
+            combo.setCurrentIndex(combo.findData(value))
+            combo.activated.emit(combo.currentIndex())
+        self.assertEqual(self._rows(), [
+            "a.jpg   →   2 looks", "b.jpg   →   Aarti (own look)   ·   Cut out",
+            "c.jpg   →   2 looks"])
+        self.assertEqual(dialog.start_btn.text(), "Start batch · 5 reels")
+        self._run(dialog._start)
+        self.assertEqual(
+            [(item.image.name, item.look, item.command[item.command.index("--bg") + 1])
+             for item in self.planned],
+            [("a.jpg", "neon", "key"), ("a.jpg", "xerox", "key"),
+             ("b.jpg", "aarti", "auto"),
+             ("c.jpg", "neon", "key"), ("c.jpg", "xerox", "key")])
+
+    def test_retry_reruns_the_same_items_with_their_records(self):
+        dialog = self.dialog
+        self._run(dialog._start)
+        self.assertEqual(dialog.retry_btn.text(), "Retry 1 unfinished")
+        self.assertFalse(dialog.retry_btn.isHidden())
+        first = self.planned
+        self._run(dialog._retry)
+        self.assertEqual(self.planned, first)
+        self.assertEqual([r["status"] for r in self.previous], ["ok", "failed", "ok"])
+        self.assertTrue(dialog.retry_btn.isHidden())
+
+    def test_mixes_are_saved_loaded_and_deleted(self):
+        dialog = self.dialog
+        dialog._choose_looks(["xerox", "neon"])
+        with mock.patch.object(gui.QInputDialog, "getText",
+                               return_value=("Navratri", True)):
+            dialog._save_mix()
+        dialog._choose_looks([])
+        actions = {action.text(): action for action in dialog._mix_menu().actions()}
+        actions["Navratri"].trigger()
+        self.assertEqual(dialog._looks, ["xerox", "neon"])
+        dialog._store_mix("Navratri", [])
+        self.assertEqual(gui.studio_settings.saved_mixes(), {})
+
+    def test_cutout_choices_come_back_to_the_queue(self):
+        dialog = self.dialog
+
+        class Proc:
+            stdout = open(os.devnull, encoding="utf-8")
+
+            def wait(self):
+                return 0
+
+            def poll(self):
+                return 0
+
+        def choose(cutouts):
+            cutouts._messages.put("photo 0")
+            cutouts._messages.put("failed 2 broken file")
+            cutouts._poll()
+            self.assertEqual(cutouts._cards[2]["error"], "broken file")
+            self.assertIn("1 could not be cut out", cutouts.status.text())
+            cutouts._cards[0]["buttons"]["auto"].click()
+            cutouts.done(gui.QDialog.Accepted)
+            return gui.QDialog.Accepted
+
+        with mock.patch.object(gui.subprocess, "Popen", return_value=Proc()), \
+                mock.patch.object(gui.CutoutDialog, "exec", choose):
+            dialog._check_cutouts()
+        self.assertEqual([bg for _, _, bg in dialog._photos()], ["auto", None, None])
+
+    def test_reordering_photos_updates_the_shown_looks(self):
+        self._click("xerox")
+        self.dialog.list_widget.setCurrentRow(0)
+        self.dialog._move(1)
+        _APP.processEvents()
+        self.assertEqual(self._rows(), [
+            "b.jpg   →   Neon", "a.jpg   →   Xerox", "c.jpg   →   Neon"])
+
+    def test_same_photo_is_not_queued_twice(self):
+        self.dialog._append(self.photos[0])
+        self.assertEqual(self.dialog._paths(), [str(path) for path in self.photos])
+
+    def test_no_look_is_refused_and_unused_looks_are_mentioned(self):
+        dialog = self.dialog
+        dialog._choose_looks([])
+        with mock.patch.object(gui.QMessageBox, "information") as info:
+            dialog._start()
+        info.assert_called_once()
+        self.assertFalse(dialog._running)
+        dialog._choose_looks(list(dialog._look_items)[:5])
+        self.assertIn("Only 3 will be used", dialog.mix_label.text())
+
+
 class BatchDialogLogTests(unittest.TestCase):
     def test_finish_shows_batch_cpu_cap_warning_in_log(self):
         import batch
@@ -327,7 +476,13 @@ class BatchDialogLogTests(unittest.TestCase):
                 "log_tail": ["renderer noise", warning],
             }))
             dialog._poll()
+            dialog._queue.put(("finish", 1, {
+                "index": 1, "image": "b.jpg", "status": "failed",
+                "log_tail": ["renderer noise", "error: cannot decode image"],
+            }))
+            dialog._poll()
             log = dialog.log.toPlainText()
+            self.assertIn("[2] b.jpg -> failed\n    error: cannot decode image", log)
             self.assertIn("[1] a.jpg -> ok", log)
             self.assertIn(warning, log)
             self.assertNotIn("renderer noise", log)

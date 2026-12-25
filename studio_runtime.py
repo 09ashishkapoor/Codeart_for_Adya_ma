@@ -8,9 +8,9 @@ from pathlib import Path
 
 
 RENDER_SWITCH = "--render-engine"
-RENDER_STYLES = ("glyph", "reveal", "gallery")
+RENDER_STYLES = ("glyph", "reveal", "gallery", "cutouts")
 _ENGINE_BY_STYLE = {"glyph": "glyph", "line": "reveal", "reveal": "reveal",
-                    "gallery": "gallery"}
+                    "gallery": "gallery", "cutouts": "cutouts"}
 
 
 def is_frozen() -> bool:

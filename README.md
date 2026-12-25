@@ -58,15 +58,21 @@ A128DB2DC7975948444A585387175131464172B217691EB6583C6B5408A6B193
 3. Click a look in the gallery to preview it full size.
 4. Press **Render reel**.
 
-The video is silent, so you can add music in Instagram.
+The video is silent unless you choose a song under **Music**, so you can also add music in Instagram.
+Use only music you have the right to post.
 Turn on **Instagram zones** to see which areas Instagram covers with its own buttons and text.
 
 ## More features
 
 - Adjustable glow, camera motion, texture, and print effects, with the option to save your own looks
-- Titles, end cards, and mantra text
+- Titles, end cards, and mantra text, in Hindi, Bengali, and other Indian scripts as well as English
+- Your own music in the reel, with a fade-out
+- A cover and two 4:5 images saved beside each reel, ready for a story and a feed post
 - 3D depth motion
-- A batch queue with an adjustable CPU limit
+- A batch queue for many photos at once:
+  - mix several looks across the photos in turn, or render every look on every photo
+  - check all the cut-outs first, and keep the whole photo where one went wrong
+  - save your favourite mixes, give one photo its own look, and retry only what failed
 - A command line for scripted, repeatable renders
 
 ## Run from source

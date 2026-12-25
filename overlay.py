@@ -23,17 +23,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from studio_common import StudioError, font_descriptor, load_font
-
-
-#: Devanagari-capable candidates, best first.  ``load_font`` also accepts
-#: stems, so ``Nirmala.ttc`` matches ``Nirmala.ttf``.
-DEVANAGARI_FONT_NAMES = (
-    "NotoSansDevanagari-Regular.ttf",
-    "NotoSansDevanagari.ttf",
-    "Nirmala.ttf",
-    "mangal.ttf",
-    "DejaVuSans.ttf",
+from textshape import (
+    DEVANAGARI_FONT_NAMES, draw_text, font_for, is_complex, prepare, text_width,
 )
+
 
 #: Latin italic serif candidates, matching reveal's quote face.
 LATIN_FONT_NAMES = (
@@ -213,27 +206,9 @@ def overlay_font_descriptor(font, *, devanagari: bool | None = None) -> dict:
     return descriptor
 
 
-def _has_devanagari(text: str) -> bool:
-    for char in text:
-        code = ord(char)
-        if 0x0900 <= code <= 0x097F or 0xA8E0 <= code <= 0xA8FF:
-            return True
-    return False
-
-
 # --------------------------------------------------------------------------
 # Text layout and float32 blending
 # --------------------------------------------------------------------------
-
-def _text_width(font, text: str) -> float:
-    try:
-        return float(font.getlength(text))
-    except (AttributeError, OSError, TypeError, ValueError):
-        try:
-            return float(font.getbbox(text)[2])
-        except (AttributeError, OSError, TypeError, ValueError):
-            return float(len(text) * 8)
-
 
 def _clean_lines(lines) -> tuple[str, ...]:
     if isinstance(lines, str):
@@ -262,11 +237,12 @@ def _text_block(
 ) -> Image.Image:
     """Render lines onto a transparent RGBA layer with a soft shadow."""
 
+    font = font_for(font, "".join(lines))
     size = _font_size(font)
     ascent, descent = font.getmetrics()
     line_height = max(1, ascent + descent)
     gap = max(2, int(round(line_height * 0.18)))
-    widths = [_text_width(font, line) for line in lines]
+    widths = [text_width(font, line) for line in lines]
     block_width = max(widths) if widths else 0.0
     text_height = line_height * len(lines) + gap * (len(lines) - 1)
 
@@ -288,30 +264,17 @@ def _text_block(
             return margin_x + spare / 2.0
         return float(margin_x)
 
-    shadow_draw = ImageDraw.Draw(shadow)
     for index, line in enumerate(lines):
         x = indent(widths[index])
         y = margin_y + index * (line_height + gap)
-        shadow_draw.text(
-            (x + shadow_dx, y + shadow_dy),
-            line,
-            font=font,
-            fill=(0, 0, 0, int(round(255 * 0.58))),
-            anchor="la",
-        )
+        draw_text(shadow, (x + shadow_dx, y + shadow_dy), line, font,
+                  (0, 0, 0, int(round(255 * 0.58))))
     layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(blur)))
 
-    draw = ImageDraw.Draw(layer)
     for index, line in enumerate(lines):
         x = indent(widths[index])
         y = margin_y + index * (line_height + gap)
-        draw.text(
-            (x, y),
-            line,
-            font=font,
-            fill=colour + (255,),
-            anchor="la",
-        )
+        draw_text(layer, (x, y), line, font, colour + (255,))
     return layer
 
 
@@ -344,7 +307,7 @@ def _blend(
 
 def _automatic_font(frame: np.ndarray, lines: Sequence[str], ratio: float):
     size = max(16, int(round(frame.shape[1] * ratio)))
-    return find_overlay_font(size, devanagari=_has_devanagari(" ".join(lines)))
+    return find_overlay_font(size, devanagari=is_complex(" ".join(lines)))
 
 
 # --------------------------------------------------------------------------
@@ -361,12 +324,14 @@ def apply_text(
     alpha: float = 1.0,
     pad: int = 90,
     colour=TEXT_COLOUR,
+    lift: int = 0,
 ) -> np.ndarray:
     """Draw multi-line text over ``frame`` with a soft shadow.
 
     ``position`` is ``bottom`` (default; the block sits entirely above 80 % of
     the height), ``top`` (entirely below 15 %), or ``center``.  ``align`` controls
-    horizontal alignment within ``pad``.  ``font=None`` loads a face sized from
+    horizontal alignment within ``pad``, and ``lift`` raises a bottom block by
+    that many pixels to clear something below it.  ``font=None`` loads a face sized from
     the frame width, using Devanagari candidates when the text needs them.
 
     Returns the input frame unchanged when there is nothing to draw or
@@ -398,7 +363,7 @@ def apply_text(
     elif position == "center":
         y = (height - layer_height) // 2
     else:
-        y = int(round(height * 0.80)) - layer_height
+        y = int(round(height * 0.80)) - layer_height - _margin(lift, "lift")
     if layer_width > width:
         x = (width - layer_width) // 2
     else:
@@ -480,12 +445,13 @@ def apply_hud(
             HUD_FONT_NAMES, max(12, int(round(width * 0.0205)))
         )
 
+    font = font_for(font, label)
     size = _font_size(font)
     ascent, descent = font.getmetrics()
     text_height = ascent + descent
     inner = max(8, int(round(size * 0.55)))
-    text_width = int(math.ceil(_text_width(font, label)))
-    panel_width = min(width - 2, text_width + 2 * inner)
+    label_width = int(math.ceil(text_width(font, label)))
+    panel_width = min(width - 2, label_width + 2 * inner)
     panel_height = text_height + 2 * inner
     margin = max(12, int(round(width * 0.045)))
 
@@ -499,13 +465,7 @@ def apply_hud(
         outline=ink + (120,),
         width=1,
     )
-    draw.text(
-        (inner, inner),
-        label,
-        font=font,
-        fill=ink + (235,),
-        anchor="la",
-    )
+    draw_text(panel, (inner, inner), label, font, ink + (235,))
     x = margin
     y = int(round(height * 0.80)) - panel_height
     if panel_width > width:
@@ -748,6 +708,7 @@ def build_overlay_assets(config, *, title_size=56, mantra_size=54,
         return None
     if not isinstance(config, OverlayConfig):
         raise StudioError("overlay config must be an OverlayConfig")
+    prepare(config.title, config.end_card, config.hud, *config.mantra)
     return OverlayAssets(
         config=config,
         title_font=(
@@ -760,6 +721,11 @@ def build_overlay_assets(config, *, title_size=56, mantra_size=54,
         ),
         hud_font=find_overlay_font(hud_size) if config.hud else None,
     )
+
+
+def _hud_height(font) -> int:
+    ascent, descent = font.getmetrics()
+    return ascent + descent + 2 * max(8, int(round(_font_size(font) * 0.55)))
 
 
 def compose(frame, index, assets, *, fps: int, frame_count: int,
@@ -791,8 +757,10 @@ def compose(frame, index, assets, *, fps: int, frame_count: int,
             frame = apply_text(frame, [config.title], font=assets.title_font,
                                position="top", alpha=alpha)
     if config.mantra:
-        frame = apply_text(frame, config.mantra,
-                           font=assets.mantra_font, position="bottom")
+        # The HUD strip owns the bottom edge; the mantra sits on top of it.
+        lift = _hud_height(font_for(assets.hud_font, config.hud)) if config.hud else 0
+        frame = apply_text(frame, config.mantra, font=assets.mantra_font,
+                           position="bottom", lift=lift)
     if config.hud:
         frame = apply_hud(frame, config.hud, font=assets.hud_font)
     if config.guides:

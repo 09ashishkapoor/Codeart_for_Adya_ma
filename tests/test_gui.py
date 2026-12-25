@@ -638,6 +638,67 @@ class PresetAndBatchPlanTests(unittest.TestCase):
             self.assertEqual(items[0].output.name, "photo_ascii.mp4")
             self.assertNotIn("--preset", items[0].command)
 
+    def test_pair_looks_deals_in_turn_and_respects_own_looks(self):
+        photos = [("a", None, None), ("b", "aarti", "key"), ("c", None, None),
+                  ("d", None, None)]
+        self.assertEqual(gui.pair_looks(photos, ["neon", "xerox"]), [
+            ("a", "neon", None), ("b", "aarti", "key"), ("c", "neon", None),
+            ("d", "xerox", None)])
+        self.assertEqual(gui.pair_looks(photos[:2], ["neon", "xerox"], every=True), [
+            ("a", "neon", None), ("a", "xerox", None), ("b", "aarti", "key")])
+        self.assertEqual(gui.pair_looks(photos, []), [("b", "aarti", "key")])
+
+    def test_plan_batch_items_gives_each_image_its_look_and_background(self):
+        with tempfile.TemporaryDirectory() as temp:
+            photo = Path(temp) / "a.png"
+            photo.write_bytes(b"x")
+            items = gui.plan_batch_items(
+                [photo] * 3, Path(temp) / "out", style="glyph", seconds=10, bg="auto",
+                focus=gui.DEFAULT_FOCUS, looks=["neon", "default", "neon"],
+                backgrounds=[None, "key", None], look_values={"bloom": "0.3"},
+            )
+            self.assertEqual([item.look for item in items], ["neon", "default", "neon"])
+            self.assertEqual([item.output.name for item in items], [
+                "a_ascii_neon.mp4", "a_ascii_default.mp4", "a_ascii_neon_002.mp4"])
+            self.assertEqual([item.command[item.command.index("--bg") + 1]
+                              for item in items], ["auto", "key", "auto"])
+            for item in items:
+                # Explicit look flags would flatten every look into one.
+                self.assertEqual("--bloom" in item.command, item.look == "default")
+                self.assertEqual("--preset" in item.command, item.look != "default")
+            with self.assertRaisesRegex(StudioError, "one look"):
+                gui.plan_batch_items(
+                    [photo], temp, style="glyph", seconds=10, bg="auto",
+                    focus=gui.DEFAULT_FOCUS, looks=["neon", "xerox"])
+
+    def test_plan_batch_items_one_look_keeps_names_and_advanced_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            photo = Path(temp) / "a.png"
+            photo.write_bytes(b"x")
+            items = gui.plan_batch_items(
+                [photo], Path(temp) / "out", style="glyph", seconds=10, bg="auto",
+                focus=gui.DEFAULT_FOCUS, looks=["neon"], look_values={"bloom": "0.3"},
+            )
+            self.assertEqual(items[0].output.name, "a_ascii.mp4")
+            self.assertIn("--bloom", items[0].command)
+
+    def test_render_command_carries_music_and_post_images(self):
+        with tempfile.TemporaryDirectory() as temp:
+            photo, song = Path(temp) / "a.png", Path(temp) / "song.mp3"
+            photo.write_bytes(b"x")
+            song.write_bytes(b"x")
+            for style in ("glyph", "line"):
+                command = gui.build_render_command(
+                    photo, Path(temp) / "a.mp4", style=style, seconds=6,
+                    music=str(song), music_start=12.5, post_images=True)
+                self.assertEqual(command[command.index("--music") + 1],
+                                 str(song.resolve()))
+                self.assertEqual(command[command.index("--music-start") + 1], "12.5")
+                self.assertIn("--post-images", command)
+            with self.assertRaisesRegex(StudioError, "music file not found"):
+                gui.build_render_command(photo, Path(temp) / "a.mp4", style="glyph",
+                                         seconds=6, music=str(song) + "x")
+
     def test_plan_batch_items_rejects_first_invalid_image(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

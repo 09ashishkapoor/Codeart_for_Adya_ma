@@ -79,6 +79,7 @@ hiddenimports = [
     "ascii_reel",
     "reveal_reel",
     "gallery",
+    "cutouts",
     *collect_submodules("rembg.sessions"),
 ]
 

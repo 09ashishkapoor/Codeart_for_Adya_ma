@@ -230,6 +230,36 @@ class BatchCallbackTests(BatchTestCase):
                          ["skipped", "skipped"])
 
 
+class BatchRetryTests(BatchTestCase):
+    def test_previous_ok_items_are_kept_and_the_rest_rerun(self):
+        marker = self.root / "ready"
+        output = self.out / "b.mp4"
+        # Fails until the marker exists, like a render whose cause was fixed.
+        script = (f"import pathlib,sys\nif not pathlib.Path({str(marker)!r}).exists():"
+                  f" sys.exit(3)\npathlib.Path({str(output)!r}).write_bytes(b'x')")
+        good = self.out / "a.mp4"
+        items = [
+            batch.BatchItem(self.root / "a.jpg", good, (
+                sys.executable, "-c",
+                f"import pathlib; pathlib.Path({str(good)!r}).open('ab').write(b'x')"),
+                "glyph", 1.0, "neon"),
+            batch.BatchItem(self.root / "b.jpg", output,
+                            (sys.executable, "-c", script), "glyph", 1.0, "xerox"),
+        ]
+        self.out.mkdir()
+        first = batch.run_batch(items, manifest_dir=self.out)
+        self.assertEqual([r["status"] for r in first], ["ok", "failed"])
+        marker.touch()
+        started = []
+        second = batch.run_batch(items, manifest_dir=self.out, previous=first,
+                                 on_start=lambda index, item: started.append(index))
+        self.assertEqual(started, [1])
+        self.assertEqual([r["status"] for r in second], ["ok", "ok"])
+        self.assertEqual(good.read_bytes(), b"x")  # not rendered twice
+        self.assertEqual([i["look"] for i in self.manifest()["items"]],
+                         ["neon", "xerox"])
+
+
 class BatchFileRemovalTests(BatchTestCase):
     def test_failed_command_does_not_stop_a_following_cheap_item(self):
         bad = batch.BatchItem(

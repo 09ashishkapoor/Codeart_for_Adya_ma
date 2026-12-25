@@ -24,7 +24,7 @@ class SettingsTests(unittest.TestCase):
     def test_missing_file_returns_defaults_without_creating_it(self):
         settings = studio_settings.load_settings(self.path)
         self.assertEqual(settings, {"version": 1, "out": "", "recent": [], "batch_cpu": 30,
-                          "preset": "living-color"})
+                          "preset": "living-color", "mixes": {}})
         self.assertFalse(self.path.exists())
 
     def test_default_path_uses_home_and_missing_file_is_safe(self):
@@ -39,7 +39,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(
                     studio_settings.load_settings(self.path),
                     {"version": 1, "out": "", "recent": [], "batch_cpu": 30,
-                          "preset": "living-color"},
+                          "preset": "living-color", "mixes": {}},
                 )
 
     def test_bad_field_types_are_sanitized_not_raised(self):
@@ -71,7 +71,7 @@ class SettingsTests(unittest.TestCase):
         )
         self.assertEqual(
             sorted(studio_settings.load_settings(self.path)),
-            ["batch_cpu", "out", "preset", "recent", "version"],
+            ["batch_cpu", "mixes", "out", "preset", "recent", "version"],
         )
 
     def test_batch_cpu_round_trips_and_rejects_bad_values(self):
@@ -82,6 +82,18 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(saved["batch_cpu"], expected)
                 self.assertEqual(
                     studio_settings.load_settings(self.path)["batch_cpu"], expected)
+
+    def test_mixes_are_saved_deleted_and_cleaned(self):
+        with mock.patch.object(Path, "home", return_value=self.root):
+            studio_settings.save_mix("Navratri", ["neon", "xerox"])
+            studio_settings.save_mix("Aarti", ["temple"])
+            self.assertEqual(studio_settings.saved_mixes(),
+                             {"Navratri": ["neon", "xerox"], "Aarti": ["temple"]})
+            studio_settings.save_mix("Navratri", [])
+            self.assertEqual(studio_settings.saved_mixes(), {"Aarti": ["temple"]})
+        saved = studio_settings.save_settings(
+            {"mixes": {"ok": ["neon", 3, ""], "": ["neon"], "bad": 5}}, self.path)
+        self.assertEqual(saved["mixes"], {"ok": ["neon"]})
 
     def test_save_failure_raises_studio_error(self):
         blocker = self.root / "blocked"

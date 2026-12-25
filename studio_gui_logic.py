@@ -28,6 +28,7 @@ import preset_lab
 import render_preset
 import studio_settings
 import studio_runtime
+from publish import check_music_start
 from studio_common import (
     FOCUS_MAX,
     FOCUS_MIN,
@@ -162,7 +163,8 @@ def build_render_command(image_path, output_path, *, style, seconds, bg="auto",
                          focus=DEFAULT_FOCUS, python_path=None, look_values=None,
                          fx_values=None, reveal=0.0, reveal_focus=DEFAULT_FOCUS,
                          preset=None, overwrite=False, title="", mantra="",
-                         end_card="", hud="", caption="", guides=False):
+                         end_card="", hud="", caption="", guides=False,
+                         music="", music_start=0.0, post_images=False):
     """Validate a full GUI render and build an absolute, cwd-independent CLI.
 
     ``overwrite=True`` asks the renderer to replace an existing output instead
@@ -242,12 +244,42 @@ def build_render_command(image_path, output_path, *, style, seconds, bg="auto",
             cmd.extend([flag, str(value)])
     if guides:
         cmd.append("--guides")
+    if music:
+        music = resolve_path(music)
+        if not music.is_file():
+            raise StudioError(f"music file not found: {music}")
+        cmd.extend(["--music", str(music)])
+        if music_start:
+            cmd.extend(["--music-start", f"{check_music_start(music_start):g}"])
+    if post_images:
+        cmd.append("--post-images")
     return cmd
+
+
+def pair_looks(photos, looks, *, every=False):
+    """Return ``(path, look, background)`` for each reel a queue will render.
+
+    ``photos`` holds ``(path, own_look, own_background)``; None means no choice
+    of its own.  Looks are dealt over the photos in turn (1, 2, 3, 1, ...), or
+    with ``every`` each photo gets all of them.  A photo with its own look gets
+    only that one, and the photos after it keep their turn.
+    """
+    pairs = []
+    for index, (path, own_look, background) in enumerate(photos):
+        if own_look is not None:
+            chosen = [own_look]
+        elif every:
+            chosen = looks
+        else:
+            chosen = [looks[index % len(looks)]] if looks else []
+        pairs.extend((path, name, background) for name in chosen)
+    return pairs
 
 
 def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
                      look_values=None, fx_values=None, reveal=0.0, preset=None,
-                     python_path=None, overlay=None, overwrite=False):
+                     python_path=None, overlay=None, overwrite=False,
+                     looks=None, backgrounds=None):
     """Validate a queue and return ordered ``batch.BatchItem`` records.
 
     Every image must already be a file; the first invalid entry raises
@@ -257,6 +289,11 @@ def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
     reserved set, so no two items share a path.  Existing files are only
     replaced when ``overwrite`` is true.  ``overlay`` holds the text/guide
     keyword arguments of :func:`build_render_command`, applied to every item.
+
+    ``looks`` and ``backgrounds`` give each image its own preset and ``bg``;
+    a background of None keeps ``bg``.  When the looks differ, each output name
+    carries its look, and ``look_values`` belongs to the ``default`` look alone:
+    as explicit flags it would override the others and make them all the same.
     """
 
     import batch as batch_module  # lazy: batch imports ascii_gui lazily too
@@ -266,18 +303,25 @@ def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
     except KeyError as exc:
         raise StudioError(f"Unknown render style: {style}") from exc
     outdir = validate_output_directory(outdir)
-    preset_value = _preset_value(preset)
+    images = list(images)
+    looks = [_preset_value(name) for name in looks or [preset] * len(images)]
+    backgrounds = list(backgrounds or [None] * len(images))
+    if not len(images) == len(looks) == len(backgrounds):
+        raise StudioError("every photo needs one look and one background")
+    mixed = len(set(looks)) > 1
     seconds = float(seconds)
     overlay = dict(overlay or {})
     caption = bool(overlay.get("caption"))
 
     items = []
     reserved = set()
-    for image in images:
+    for image, preset_value, own_bg in zip(images, looks, backgrounds):
         source = resolve_path(image)
         if not source.is_file():
             raise StudioError(f"image not found: {source}")
-        base = (outdir / (source.stem + suffix + ".mp4")).resolve()
+        look_name = preset_value or DEFAULT_PRESET
+        label = f"_{look_name}" if mixed else ""
+        base = (outdir / (source.stem + suffix + label + ".mp4")).resolve()
         if overwrite:
             # Files on disk may be replaced; names taken by this queue may not.
             output, index = base, 2
@@ -290,8 +334,9 @@ def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
                 base, scheme="sequence", caption=caption, reserved=reserved)
             reserved.update(output_artifact_paths(output, caption=caption))
         command = build_render_command(
-            source, output, style=style, seconds=seconds, bg=bg, focus=focus,
-            python_path=python_path, look_values=look_values,
+            source, output, style=style, seconds=seconds, bg=own_bg or bg,
+            focus=focus, python_path=python_path,
+            look_values=None if mixed and preset_value else look_values,
             fx_values=fx_values, reveal=reveal, preset=preset_value,
             overwrite=overwrite, **overlay,
         )
@@ -301,6 +346,7 @@ def plan_batch_items(images, outdir, *, style, seconds, bg, focus,
             command=tuple(command),
             style=style,
             seconds=seconds,
+            look=look_name,
         ))
     return items
 

@@ -45,6 +45,7 @@ import grade
 import look as look_mod
 import motion
 import postfx
+import publish
 import qa
 import depth as depth_mod
 import overlay as overlay_mod
@@ -1483,6 +1484,7 @@ def _parse_args(argv):
                         help="replace an existing output and caption")
     parser.add_argument("--draft", action="store_true",
                         help="render a 360x640 draft preview instead of 1080x1920")
+    publish.add_publish_arguments(parser)
     add_look_arguments(parser)
     preset_source = apply_preset(parser, argv, style="glyph")
     args = parser.parse_args(argv)
@@ -1672,11 +1674,17 @@ def _prepare_source(source_path, out, bg, margin, safe_area, look=DEFAULT_LOOK):
     return rgb, mask, placement
 
 
-def _write_cover(context, out: Path, *, overwrite: bool) -> Path | None:
-    """Write the requested cover still; auto picks the sharpest sampled frame."""
+def _write_cover(context, out: Path, *, overwrite: bool, post_focus=None) -> Path | None:
+    """Write the requested cover still; auto picks the sharpest sampled frame.
+
+    ``post_focus`` also writes the 4:5 post images from that frame, and implies
+    an automatic cover when none was asked for.
+    """
     value = str(getattr(context.look, "cover", "off") or "off").strip().lower()
     if value in {"", "off", "none", "false"}:
-        return None
+        if post_focus is None:
+            return None
+        value = "auto"
     frame_count = context.timing.frame_count
     if value == "auto":
         indexes = sorted({
@@ -1701,8 +1709,12 @@ def _write_cover(context, out: Path, *, overwrite: bool) -> Path | None:
         out.with_name(f"{out.stem}_cover.png"),
         overwrite=overwrite,
     )
-    write_png_atomic(Image.fromarray(render_frame(index, context)), target)
+    frame = render_frame(index, context)
+    write_png_atomic(Image.fromarray(frame), target)
     print("wrote", target)
+    if post_focus is not None:
+        publish.write_post_images(
+            frame, out, post_focus, context.settings.placement, overwrite=overwrite)
     return target
 
 
@@ -1785,6 +1797,8 @@ def main(argv=None):
         ffmpeg = ffprobe = None
         if not png_mode:
             ffmpeg, ffprobe = require_ffmpeg()
+        music = None if png_mode else publish.load_music(
+            args.music, args.music_start, ffprobe)
 
         print(
             "config: "
@@ -1883,9 +1897,11 @@ def main(argv=None):
             crf=args.crf,
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
+            music=music,
         )
         _write_caption(args, out)
-        _write_cover(context, out, overwrite=bool(args.overwrite))
+        _write_cover(context, out, overwrite=bool(args.overwrite),
+                     post_focus=args.focus if args.post_images else None)
         print("wrote", out)
         return 0
     except KeyboardInterrupt:

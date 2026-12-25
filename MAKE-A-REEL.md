@@ -31,7 +31,7 @@ Full flag reference: [STUDIO.md](STUDIO.md).
 8. **Check the output.** 1080×1920, H.264/yuv420p, 30 fps, `+faststart`, under
    ~30 MB. The encoder verifies all of these before the file is published.
 9. **Batch the library.** In the GUI use **Batch queue…** (add images/folder,
-   reorder, preset, start). Or drive `batch.run_batch` directly. Every batch
+   reorder, click one or more looks, start). Several looks are used in turn. Or drive `batch.run_batch` directly. Every batch
    writes `manifest.json` and `manifest.csv` next to the outputs. On Windows,
    a batch uses at most 30% of the CPU by default; change it with the **CPU limit**
    slider. If the limit cannot be applied, the item still renders and the batch log

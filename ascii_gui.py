@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import queue
 import os
 import re
@@ -30,7 +31,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
     QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QGridLayout,
-    QGroupBox, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu,
+    QGroupBox, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton,
     QScrollArea, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
     QSizePolicy,
@@ -51,7 +52,7 @@ from studio_gui_logic import (  # noqa: E402,F401
     process_tree_command,
     MUTED, OK, PANEL, POLL_BATCH, SCRIPT, REVEAL, STYLES, STYLE_MARGINS,
     STYLE_SECONDS, TEXT, analyze_source_image, build_render_command,
-    classify_finish, describe_analysis, discover_presets,
+    classify_finish, describe_analysis, discover_presets, pair_looks,
     plan_batch_items, _analysis_key, _preset_value, parse_focus,
     renderer_popen_kwargs, resolve_path, run_renderer, terminate_process_tree,
     validate_output_directory, validate_render_args,
@@ -67,6 +68,10 @@ FAMILIES = (
 )
 THUMB = QSize(108, 144)
 GALLERY_COLUMNS = 3
+MUSIC_FILTER = "Audio (*.mp3 *.m4a *.aac *.wav *.flac *.ogg *.opus *.wma);;All files (*)"
+#: Batch queue rows: own look and own background, beside the path in UserRole.
+OWN_LOOK, OWN_BG = Qt.UserRole + 1, Qt.UserRole + 2
+BG_NAMES = {"auto": "Cut out", "key": "Keep photo"}
 IMAGE_FILTER = "Images (*.jpg *.jpeg *.png *.webp *.avif *.bmp *.tif *.tiff)"
 
 
@@ -230,15 +235,188 @@ class LookDialog(QDialog):
         self.accept()
 
 
+class CutoutDialog(QDialog):
+    """Show the cut-out of every queued photo, with a choice to keep the photo.
+
+    The cut-outs are made in the renderers' own cache, so the batch reuses them.
+    """
+
+    COLUMNS = 5
+    PICTURE = QSize(168, 224)
+
+    def __init__(self, parent, photos, *, cache_dir):
+        """``photos`` holds ``(path, background)`` with ``auto`` or ``key``."""
+        super().__init__(parent)
+        self.setWindowTitle("Check cut-outs")
+        self.resize(980, 760)
+        self._cards = []
+        self._messages = queue.Queue()
+        self._proc = None
+        self._done = self._failed = 0
+        import tempfile
+        self._temp = tempfile.TemporaryDirectory(
+            prefix="ascii_cutouts_", ignore_cleanup_errors=True)
+        self._folder = Path(self._temp.name)
+
+        layout = QVBoxLayout(self)
+        hint = QLabel("Choose Keep photo wherever the cut-out lost a part you want. "
+                      "That reel will then use the whole picture.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("scrollBody")
+        grid = QGridLayout(body)
+        grid.setSpacing(10)
+        grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        for number, (path, background) in enumerate(photos):
+            grid.addWidget(self._card(number, path, background),
+                           number // self.COLUMNS, number % self.COLUMNS)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
+        row = QHBoxLayout()
+        self.status = QLabel()
+        self.status.setObjectName("muted")
+        row.addWidget(self.status, 1)
+        done = QPushButton("Use these choices")
+        done.setObjectName("primary")
+        done.clicked.connect(self.accept)
+        row.addWidget(done)
+        cancel = QPushButton("Cancel")
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        layout.addLayout(row)
+        self._show_status()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start(100)
+        self._start([path for path, _ in photos], cache_dir)
+
+    def _card(self, number, path, background):
+        card = QWidget()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        picture = QLabel("Waiting…")
+        picture.setObjectName("preview")
+        picture.setAlignment(Qt.AlignCenter)
+        picture.setWordWrap(True)
+        picture.setFixedSize(self.PICTURE + QSize(2, 2))
+        layout.addWidget(picture)
+        name = QLabel()
+        name.setText(name.fontMetrics().elidedText(
+            Path(path).name, Qt.ElideMiddle, self.PICTURE.width()))
+        name.setToolTip(str(path))
+        layout.addWidget(name)
+        group = QButtonGroup(card)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        buttons = {}
+        for key, text in BG_NAMES.items():
+            btn = QPushButton(text)
+            btn.setObjectName("chip")
+            btn.setCheckable(True)
+            btn.setAutoDefault(False)
+            btn.setChecked(key == background)
+            btn.clicked.connect(lambda _=False, n=number: self._draw(n))
+            group.addButton(btn)
+            row.addWidget(btn)
+            buttons[key] = btn
+        layout.addLayout(row)
+        self._cards.append({"picture": picture, "buttons": buttons, "error": ""})
+        return card
+
+    def _start(self, photos, cache_dir):
+        listing = self._folder / "photos.json"
+        listing.write_text(json.dumps([str(resolve_path(p)) for p in photos]),
+                           encoding="utf-8")
+        cmd = [*studio_runtime.renderer_command("cutouts", script=BASE / "cutouts.py"),
+               str(listing), "--cache", str(cache_dir), "--out", str(self._folder)]
+        kwargs = renderer_popen_kwargs(cwd=BASE)
+        if sys.platform == "win32":
+            kwargs["creationflags"] |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        try:
+            proc = self._proc = subprocess.Popen(cmd, **kwargs)
+        except OSError as exc:
+            self.status.setText(f"Could not start: {exc}")
+            return
+
+        def read():
+            last = ""
+            with proc.stdout:
+                for line in proc.stdout:
+                    last = line.strip() or last
+                    self._messages.put(line.strip())
+            if proc.wait() and self._done + self._failed < len(photos):
+                self._messages.put(f"stopped {last}")
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def background(self, number):
+        return "key" if self._cards[number]["buttons"]["key"].isChecked() else "auto"
+
+    def _draw(self, number):
+        card = self._cards[number]
+        keep = self.background(number) == "key"
+        pix = QPixmap(str(self._folder / f"{number}_{'photo' if keep else 'cut'}.png"))
+        if pix.isNull():
+            card["picture"].setPixmap(QPixmap())
+            card["picture"].setText(card["error"] or "Cutting out…")
+        else:
+            card["picture"].setPixmap(pix.scaled(
+                self.PICTURE, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _show_status(self):
+        total = len(self._cards)
+        finished = self._done + self._failed
+        text = f"{finished} of {total} ready" if finished < total else "All ready"
+        if self._failed:
+            text += f" · {self._failed} could not be cut out"
+        self.status.setText(text)
+
+    def _poll(self):
+        try:
+            while True:
+                kind, _, rest = self._messages.get_nowait().partition(" ")
+                if kind == "stopped":
+                    self.status.setText(f"Stopped early: {rest}")
+                    continue
+                if kind not in ("photo", "cut", "failed"):
+                    continue  # model chatter
+                number, _, detail = rest.partition(" ")
+                card = self._cards[int(number)]
+                if kind == "cut":
+                    self._done += 1
+                elif kind == "failed":
+                    self._failed += 1
+                    card["error"] = detail
+                self._draw(int(number))
+                self._show_status()
+        except queue.Empty:
+            pass
+
+    def done(self, result):
+        # Every way of closing ends here.
+        self._timer.stop()
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.kill()
+            self._proc.wait()
+        self._temp.cleanup()
+        super().done(result)
+
+
 class BatchDialog(QDialog):
     """Queue editor + sequential runner (manifest written by batch.run_batch)."""
 
     def __init__(self, parent, *, images, outdir, style, seconds, bg, preset,
                  fx_values=None, look_values=None, reveal=0.0, focus=DEFAULT_FOCUS,
-                 runner=None, overlay=None, overwrite=False):
+                 runner=None, overlay=None, overwrite=False, look_icon=None):
         super().__init__(parent)
         self.setWindowTitle("Batch queue")
-        self.resize(820, 600)
+        self.resize(1020, 820)
         self._outdir = outdir
         self._style = style
         self._seconds = seconds
@@ -257,7 +435,15 @@ class BatchDialog(QDialog):
         # Plain int: written by the slider, read by the worker thread.
         self._cpu_limit = studio_settings.load_settings()["batch_cpu"]
 
+        # look_icon(name) returns a thumbnail, or None while it is being drawn.
+        self._look_icon = look_icon
+        self._looks = []  # chosen look names, in the order they were clicked
+        self._items = self._records = None  # the last run, kept for a retry
+
         layout = QVBoxLayout(self)
+        columns = QHBoxLayout()
+        photos = QGroupBox("1 · Photos")
+        photos_layout = QVBoxLayout(photos)
         row = QHBoxLayout()
         for text, slot in (("Add photos…", self._add_files),
                            ("Add folder…", self._add_folder),
@@ -265,19 +451,38 @@ class BatchDialog(QDialog):
                            ("↓", lambda: self._move(1))):
             btn = QPushButton(text)
             btn.clicked.connect(slot)
+            btn.setAutoDefault(False)
+            if len(text) == 1:
+                btn.setFixedWidth(36)
             row.addWidget(btn)
-        layout.addLayout(row)
+        photos_layout.addLayout(row)
         self.list_widget = QListWidget()
         self.list_widget.setDragDropMode(QListWidget.InternalMove)
-        layout.addWidget(self.list_widget)
-        self.preset_combo = QComboBox()
-        self.preset_combo.addItems(discover_presets())
-        self.preset_combo.setCurrentText(preset or DEFAULT_PRESET)
+        self.list_widget.setSelectionMode(QListWidget.ExtendedSelection)
+        self.list_widget.setTextElideMode(Qt.ElideMiddle)
+        self.list_widget.itemSelectionChanged.connect(self._show_own_choices)
+        photos_layout.addWidget(self.list_widget)
+        columns.addWidget(photos, 3)
+        looks_box = self._build_looks(preset or DEFAULT_PRESET)
+        photos_layout.addLayout(self._build_own_choices())
+        columns.addWidget(looks_box, 2)
+        layout.addLayout(columns, 3)
+        self.mix_label = QLabel()
+        self.mix_label.setObjectName("muted")
+        self.mix_label.setWordWrap(True)
+        layout.addWidget(self.mix_label)
+        # A drag inserts the row before filling it, so redraw once it settles.
+        self._pair_timer = QTimer(self)
+        self._pair_timer.setSingleShot(True)
+        self._pair_timer.timeout.connect(self._show_pairs)
+        model = self.list_widget.model()
+        for signal_ in (model.rowsInserted, model.rowsRemoved, model.rowsMoved):
+            signal_.connect(lambda *_args: self._pair_timer.start(0))
         form = QFormLayout()
-        form.addRow("Render preset", self.preset_combo)
         form.addRow("Output folder", QLabel(outdir or "(choose in main window)"))
-        names = [key.replace("_", " ") for key, value in self._overlay.items() if value]
-        form.addRow("Text && guides", QLabel(", ".join(names) or "none"))
+        names = [key.replace("_", " ") for key, value in self._overlay.items()
+                 if value and key != "music_start"]
+        form.addRow("Text && extras", QLabel(", ".join(names) or "none"))
         form.addRow("Existing files",
                     QLabel("overwrite" if self._overwrite else "keep (number new files)"))
         self.cpu_slider = QSlider(Qt.Horizontal)
@@ -297,30 +502,264 @@ class BatchDialog(QDialog):
         else:
             self._show_cpu_limit()
         layout.addLayout(form)
-        self.status = QLabel("Add photos, reorder, then Start.")
+        self.status = QLabel("Add photos, choose looks, then Start.")
         layout.addWidget(self.status)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(LOG_MAX_LINES)
-        layout.addWidget(self.log)
+        layout.addWidget(self.log, 1)
         row = QHBoxLayout()
         self.start_btn = QPushButton("Start batch")
         self.start_btn.setObjectName("primary")
         self.start_btn.clicked.connect(self._start)
+        self.retry_btn = QPushButton()
+        self.retry_btn.setToolTip("Render only the reels that failed or were cancelled")
+        self.retry_btn.clicked.connect(self._retry)
+        self.retry_btn.setVisible(False)
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel_batch)
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.reject)
         row.addWidget(self.start_btn)
+        row.addWidget(self.retry_btn)
         row.addWidget(self.cancel_btn)
         row.addWidget(close_btn)
         layout.addLayout(row)
         for path in images or []:
             self._append(path)
+        self._show_pairs()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
         self._timer.start(100)
+
+    # -- looks --------------------------------------------------------------
+    def _build_looks(self, preset):
+        box = QGroupBox("2 · Looks")
+        layout = QVBoxLayout(box)
+        catalog = preset_lab.preset_catalog(
+            "reveal" if self._style == "line" else "glyph")
+        names = [item["name"] for item in catalog] + [DEFAULT_PRESET]
+        best = [item["name"] for item in catalog if "best" in item["tags"]]
+        row = QHBoxLayout()
+        for text, chosen in (("★ Best", best), ("All", names), ("Clear", [])):
+            btn = QPushButton(text)
+            btn.setAutoDefault(False)
+            btn.clicked.connect(lambda _=False, c=chosen: self._choose_looks(c))
+            btn.setVisible(text != "★ Best" or bool(best))
+            row.addWidget(btn)
+        self.mix_btn = QPushButton("Mixes ▾")
+        self.mix_btn.setToolTip("Save these looks under a name, or load a saved set")
+        self.mix_btn.setAutoDefault(False)
+        self.mix_btn.clicked.connect(lambda: self._mix_menu().exec(
+            self.mix_btn.mapToGlobal(self.mix_btn.rect().bottomLeft())))
+        row.addWidget(self.mix_btn)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        self._deal_group = QButtonGroup(self)
+        self.turn_btn = App._toggle("In turn", self._deal_group,
+                                    "Photo 1 gets look 1, photo 2 gets look 2, and so on")
+        self.every_btn = App._toggle("Every look on every photo", self._deal_group,
+                                     "Makes one reel for each photo and look")
+        self.turn_btn.setChecked(True)
+        self.every_btn.toggled.connect(lambda _checked: self._show_pairs())
+        for btn, stretch in ((self.turn_btn, 1), (self.every_btn, 2)):
+            btn.setObjectName("chip")
+            btn.setAutoDefault(False)
+            row.addWidget(btn, stretch)
+        layout.addLayout(row)
+        self.look_list = QListWidget()
+        # One click adds a look and a second click takes it out again.
+        self.look_list.setSelectionMode(QListWidget.MultiSelection)
+        self.look_list.setIconSize(QSize(36, 48))
+        self._look_items = {}
+        for name in names:
+            item = QListWidgetItem(_look_title(name))
+            item.setData(Qt.UserRole, name)
+            self.look_list.addItem(item)
+            self._look_items[name] = item
+        self._icons_pending = set(names) if self._look_icon else set()
+        self._load_look_icons()
+        layout.addWidget(self.look_list)
+        self._choose_looks([preset if preset in self._look_items else DEFAULT_PRESET])
+        self.look_list.itemSelectionChanged.connect(self._looks_changed)
+        return box
+
+    def _load_look_icons(self):
+        for name in list(self._icons_pending):
+            icon = self._look_icon(name)
+            if icon is not None:
+                self._look_items[name].setIcon(icon)
+                self._icons_pending.discard(name)
+
+    def _choose_looks(self, names):
+        self.look_list.blockSignals(True)
+        for name, item in self._look_items.items():
+            item.setSelected(name in names)
+        self.look_list.blockSignals(False)
+        self._looks = list(names)
+        self._number_looks()
+
+    def _looks_changed(self):
+        selected = [name for name, item in self._look_items.items()
+                    if item.isSelected()]
+        self._looks = [name for name in self._looks if name in selected] + [
+            name for name in selected if name not in self._looks]
+        self._number_looks()
+
+    def _number_looks(self):
+        for name, item in self._look_items.items():
+            title = _look_title(name)
+            item.setText(f"{self._looks.index(name) + 1} · {title}"
+                         if name in self._looks else title)
+        self.look_list.viewport().update()
+        if hasattr(self, "_pair_timer"):
+            self._show_pairs()
+
+    # -- saved mixes --------------------------------------------------------
+    def _mix_menu(self):
+        menu = QMenu(self)
+        mixes = studio_settings.saved_mixes()
+        for name, looks in mixes.items():
+            menu.addAction(name, lambda n=looks: self._load_mix(n))
+        if mixes:
+            menu.addSeparator()
+        save = menu.addAction("Save these looks as…", self._save_mix)
+        save.setEnabled(bool(self._looks))
+        if mixes:
+            delete = menu.addMenu("Delete")
+            for name in mixes:
+                delete.addAction(name, lambda n=name: self._store_mix(n, []))
+        return menu
+
+    def _load_mix(self, looks):
+        known = [name for name in looks if name in self._look_items]
+        self._choose_looks(known)
+        if len(known) < len(looks):
+            self.status.setText(
+                f"{len(looks) - len(known)} look(s) in this mix are not available here.")
+
+    def _save_mix(self):
+        name, ok = QInputDialog.getText(self, "Save mix", "Name for this set of looks:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in studio_settings.saved_mixes() and QMessageBox.question(
+                self, "Save mix", f"Replace the saved mix “{name}”?") != QMessageBox.Yes:
+            return
+        self._store_mix(name, self._looks)
+
+    def _store_mix(self, name, looks):
+        try:
+            studio_settings.save_mix(name, looks)
+        except StudioError as exc:
+            QMessageBox.warning(self, "Saved mixes", str(exc))
+            return
+        self.status.setText(f"{'Saved' if looks else 'Deleted'} mix “{name}”.")
+
+    # -- choices for single photos ------------------------------------------
+    def _build_own_choices(self):
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Selected"))
+        self.own_look = QComboBox()
+        self.own_look.setToolTip("Look for the selected photos only")
+        self.own_look.addItem("Look: from the mix", None)
+        for name in self._look_items:
+            self.own_look.addItem(f"Look: {_look_title(name)}", name)
+        self.own_bg = QComboBox()
+        self.own_bg.setToolTip("Background for the selected photos only")
+        self.own_bg.addItem(f"{BG_NAMES[self._bg]} (default)", None)
+        for key, text in BG_NAMES.items():
+            self.own_bg.addItem(text, key)
+        for combo, role in ((self.own_look, OWN_LOOK), (self.own_bg, OWN_BG)):
+            combo.setEnabled(False)
+            combo.setMinimumContentsLength(8)
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.activated.connect(
+                lambda _index, c=combo, r=role: self._set_own(r, c.currentData()))
+            row.addWidget(combo, 1)
+        check = QPushButton("Check cut-outs…")
+        check.setToolTip("See every cut-out before rendering")
+        check.setAutoDefault(False)
+        check.clicked.connect(self._check_cutouts)
+        row.addWidget(check)
+        self.check_btn = check
+        return row
+
+    def _show_own_choices(self):
+        selected = self.list_widget.selectedItems()
+        for combo, role in ((self.own_look, OWN_LOOK), (self.own_bg, OWN_BG)):
+            combo.setEnabled(bool(selected))
+            values = {item.data(role) for item in selected}
+            # Blank when the selected photos differ.
+            combo.setCurrentIndex(combo.findData(values.pop()) if len(values) == 1
+                                  else -1 if values else 0)
+
+    def _set_own(self, role, value):
+        for item in self.list_widget.selectedItems():
+            item.setData(role, value)
+        self._show_pairs()
+
+    def _check_cutouts(self):
+        items = [self.list_widget.item(i) for i in range(self.list_widget.count())]
+        if not items:
+            QMessageBox.information(self, "Check cut-outs", "Add at least one photo.")
+            return
+        try:
+            outdir = validate_output_directory(self._outdir)
+        except StudioError as exc:
+            QMessageBox.warning(self, "Output folder", str(exc))
+            return
+        dialog = CutoutDialog(
+            self, [(item.data(Qt.UserRole), item.data(OWN_BG) or self._bg)
+                   for item in items], cache_dir=outdir / "cut_cache")
+        if dialog.exec() == QDialog.Accepted:
+            for number, item in enumerate(items):
+                chosen = dialog.background(number)
+                item.setData(OWN_BG, None if chosen == self._bg else chosen)
+            self._show_own_choices()
+            self._show_pairs()
+
+    # -- pairing ------------------------------------------------------------
+    def _photos(self):
+        rows = [self.list_widget.item(i) for i in range(self.list_widget.count())]
+        return [(row.data(Qt.UserRole), row.data(OWN_LOOK), row.data(OWN_BG))
+                for row in rows]
+
+    def _show_pairs(self):
+        """Write what each photo will get beside its name."""
+        photos, looks = self._photos(), self._looks
+        every = self.every_btn.isChecked()
+        for index, (path, own_look, own_bg) in enumerate(photos):
+            text = Path(path).name
+            if own_look is not None:
+                text += f"   →   {_look_title(own_look)} (own look)"
+            elif every and len(looks) > 1:
+                text += f"   →   {len(looks)} looks"
+            elif looks:
+                text += f"   →   {_look_title(looks[0 if every else index % len(looks)])}"
+            if own_bg is not None:
+                text += f"   ·   {BG_NAMES[own_bg]}"
+            self.list_widget.item(index).setText(text)
+        reels = len(pair_looks(photos, looks, every=every))
+        self.start_btn.setText(f"Start batch · {reels} reel{'s' if reels != 1 else ''}"
+                               if reels else "Start batch")
+        if not looks:
+            text = "Choose at least one look."
+        elif len(looks) == 1:
+            text = "Every photo gets the same look. Click more looks to mix them."
+        elif every:
+            text = f"Every photo is rendered once in each of the {len(looks)} looks."
+        else:
+            text = f"{len(looks)} looks are given to the photos in turn, top to bottom."
+            unused = len(looks) - len(photos)
+            if photos and unused > 0:
+                text += (f" Only {len(photos)} will be used: add {unused} more "
+                         f"photo{'s' if unused > 1 else ''} to use them all.")
+        if len(looks) > 1 and look.look_cli_args(self._look):
+            text += " Your Advanced look changes apply only to Basic."
+        self.mix_label.setText(text)
 
     def _set_cpu_limit(self, step):
         self._cpu_limit = step * 5
@@ -344,11 +783,14 @@ class BatchDialog(QDialog):
     # -- queue editing ------------------------------------------------------
     def _append(self, path):
         text = str(path)
-        if text and self.list_widget.findItems(text, Qt.MatchExactly) == []:
-            self.list_widget.addItem(text)
+        if text and text not in self._paths():
+            item = QListWidgetItem(Path(text).name)
+            item.setData(Qt.UserRole, text)
+            item.setToolTip(text)
+            self.list_widget.addItem(item)
 
     def _paths(self):
-        return [self.list_widget.item(i).text()
+        return [self.list_widget.item(i).data(Qt.UserRole)
                 for i in range(self.list_widget.count())]
 
     def _add_files(self):
@@ -379,25 +821,45 @@ class BatchDialog(QDialog):
     def _start(self):
         if self._running:
             return
-        paths = self._paths()
-        if not paths:
+        photos = self._photos()
+        if not photos:
             QMessageBox.information(self, "Batch queue", "Add at least one photo.")
             return
+        pairs = pair_looks(photos, self._looks, every=self.every_btn.isChecked())
+        # A photo without any look would silently be left out.
+        if not self._looks and any(own is None for _, own, _ in photos):
+            QMessageBox.information(self, "Batch queue", "Choose at least one look.")
+            return
 
+        def plan():
+            from studio_gui_logic import plan_batch_items
+            return plan_batch_items(
+                [path for path, _, _ in pairs], self._outdir,
+                style=self._style, seconds=self._seconds,
+                bg=self._bg, focus=self._focus, look_values=self._look,
+                fx_values=self._fx, reveal=self._reveal,
+                looks=[name for _, name, _ in pairs],
+                backgrounds=[background for _, _, background in pairs],
+                overlay=self._overlay, overwrite=self._overwrite)
+
+        self._run(plan)
+
+    def _retry(self):
+        if not self._running and self._items and self._records:
+            self._run(lambda: self._items, previous=self._records)
+
+    def _run(self, plan, previous=None):
         def work():
             try:
-                from studio_gui_logic import plan_batch_items as plan
-                items = plan(
-                    paths, self._outdir, style=self._style, seconds=self._seconds,
-                    bg=self._bg, focus=self._focus, look_values=self._look,
-                    fx_values=self._fx, reveal=self._reveal,
-                    preset=self.preset_combo.currentText(),
-                    overlay=self._overlay, overwrite=self._overwrite,
-                )
+                items = plan()
+                self._items, self._records = items, None
                 self._queue.put(("planned", len(items)))
+                total = len(items)
 
                 def on_start(index, item):
-                    self._queue.put(("start", index, Path(item.image).name))
+                    self._queue.put((
+                        "start", index, total,
+                        f"{Path(item.image).name} · {_look_title(item.look)}"))
 
                 def on_finish(index, record):
                     self._queue.put(("finish", index, record))
@@ -405,7 +867,8 @@ class BatchDialog(QDialog):
                 records = (self._runner or self._default_runner())(
                     items, manifest_dir=self._outdir, cancel_event=self._cancel,
                     on_start=on_start, on_finish=on_finish,
-                    cpu_limit=lambda: self._cpu_limit)
+                    cpu_limit=lambda: self._cpu_limit,
+                    **({"previous": previous} if previous else {}))
                 self._queue.put(("done", records))
             except Exception as exc:  # GUI boundary
                 self._queue.put(("error", str(exc)))
@@ -413,6 +876,8 @@ class BatchDialog(QDialog):
         self._running = True
         self._cancel.clear()
         self.start_btn.setEnabled(False)
+        self.check_btn.setEnabled(False)
+        self.retry_btn.setVisible(False)
         self.cancel_btn.setEnabled(True)
         threading.Thread(target=work, daemon=True).start()
 
@@ -436,6 +901,12 @@ class BatchDialog(QDialog):
             self._close_after_finish = True
             self._cancel_batch()
 
+    def _finished(self):
+        self._running = False
+        self.start_btn.setEnabled(True)
+        self.check_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+
     def _poll(self):
         try:
             while True:
@@ -444,29 +915,36 @@ class BatchDialog(QDialog):
                 if kind == "planned":
                     self.status.setText(f"Rendering {msg[1]} item(s)…")
                 elif kind == "start":
-                    self.status.setText(f"[{msg[1] + 1}] {msg[2]}")
+                    self.status.setText(f"Rendering {msg[1] + 1} of {msg[2]}: {msg[3]}")
                 elif kind == "finish":
                     record = msg[2]
+                    name = record["image"]
+                    if record.get("look"):
+                        name += f" · {_look_title(record['look'])}"
                     self.log.appendPlainText(
-                        f"[{record['index'] + 1}] {record['image']} -> {record['status']}")
+                        f"[{record['index'] + 1}] {name} -> {record['status']}")
                     import batch as batch_module
                     for line in record.get("log_tail", ()):
-                        if line.startswith(batch_module.CPU_CAP_WARNING_PREFIX):
+                        if line.startswith(batch_module.CPU_CAP_WARNING_PREFIX) or (
+                                record["status"] == "failed"
+                                and line.startswith("error:")):
                             self.log.appendPlainText(f"    {line}")
                 elif kind == "done":
-                    self._running = False
-                    self.start_btn.setEnabled(True)
-                    self.cancel_btn.setEnabled(False)
+                    self._finished()
+                    self._records = msg[1]
+                    left = sum(1 for r in msg[1] if r["status"] != "ok")
+                    self.retry_btn.setText(f"Retry {left} unfinished")
+                    self.retry_btn.setVisible(left > 0)
                     ok = sum(1 for r in msg[1] if r["status"] == "ok")
                     self.status.setText(f"Done: {ok}/{len(msg[1])} ok · manifest in {self._outdir}")
                 elif kind == "error":
-                    self._running = False
-                    self.start_btn.setEnabled(True)
-                    self.cancel_btn.setEnabled(False)
-                    self.status.setText("Failed — see log")
+                    self._finished()
+                    self.status.setText("Failed: see the log")
                     self.log.appendPlainText(msg[1])
         except queue.Empty:
             pass
+        if self._icons_pending:
+            self._load_look_icons()
         if self._close_after_finish and not self._running:
             self._close_after_finish = False
             super().reject()
@@ -685,6 +1163,33 @@ class App(QMainWindow):
         self.open_check = QCheckBox("Open folder when finished")
         self.open_check.setChecked(True)
         bl.addWidget(self.open_check)
+        self.post_check = QCheckBox("Also save images for a post")
+        self.post_check.setToolTip(
+            "Writes a 9:16 cover for stories and two 4:5 images for a feed post")
+        bl.addWidget(self.post_check)
+        lay.addWidget(box)
+
+        box, bl = self._group("Music (optional)")
+        row = QHBoxLayout()
+        self.music_edit = QLineEdit()
+        self.music_edit.setPlaceholderText("No music")
+        self.music_edit.setClearButtonEnabled(True)
+        music_btn = QPushButton("Choose…")
+        music_btn.clicked.connect(self.pick_music)
+        row.addWidget(self.music_edit, 1)
+        row.addWidget(music_btn)
+        bl.addLayout(row)
+        self.music_start_spin = self._dbl(0.0, 3600.0, 0.0, 1.0)
+        self.music_start_spin.setDecimals(1)
+        self.music_start_spin.setSuffix(" s")
+        self.music_start_spin.setEnabled(False)
+        self.music_edit.textChanged.connect(
+            lambda text: self.music_start_spin.setEnabled(bool(text.strip())))
+        bl.addWidget(self._labeled("Start the song at", self.music_start_spin))
+        hint = QLabel("Fades out at the end. Use music you have the right to post.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        bl.addWidget(hint)
         lay.addWidget(box)
 
         self.advanced_panel = QWidget()
@@ -978,6 +1483,19 @@ class App(QMainWindow):
             "caption": self.caption_edit.text().strip(),
             "guides": self.guides_check.isChecked(),
         }
+
+    def _extras(self):
+        """Settings for a finished reel; previews and proofs leave them out."""
+        return {
+            "music": self.music_edit.text().strip().strip('"'),
+            "music_start": self.music_start_spin.value(),
+            "post_images": self.post_check.isChecked(),
+        }
+
+    def pick_music(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose music", "", MUSIC_FILTER)
+        if path:
+            self.music_edit.setText(path)
 
     def _set_length(self, secs):
         self.length_spin.setValue(int(secs))
@@ -1376,6 +1894,12 @@ class App(QMainWindow):
                 THUMB * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         return self._thumbs[name]
 
+    def _ready_thumb(self, name):
+        """The look's thumbnail, or None while it is still being drawn."""
+        if name in self._thumbs or (self._thumb_dir / f"{name}.png").is_file():
+            return self._thumb_icon(name)
+        return None
+
     def _on_background_changed(self, *_args):
         if self.photo_pixmap is not None:
             self._schedule_gallery()
@@ -1684,8 +2208,11 @@ class App(QMainWindow):
             style=self._style(), seconds=float(self.length_spin.value()),
             bg=self._bg(), preset=self._selected_preset, fx_values=fx,
             look_values=self.look_values, reveal=float(self.reveal_spin.value()),
-            focus=focus, runner=batch_module.run_batch, overlay=self._overlay(),
-            overwrite=self.overwrite_check.isChecked()).exec()
+            focus=focus, runner=batch_module.run_batch,
+            overlay={**self._overlay(), **self._extras()},
+            overwrite=self.overwrite_check.isChecked(),
+            look_icon=self._ready_thumb if self._thumb_dir is not None
+            and self._style() == "glyph" else None).exec()
 
     # -- render ---------------------------------------------------------------------------
     def _validated_inputs(self):
@@ -1719,7 +2246,7 @@ class App(QMainWindow):
             QMessageBox.warning(self, "Glyph FX", str(exc))
             return
         overwrite = bool(self.overwrite_check.isChecked())
-        overlay = self._overlay()
+        overlay = {**self._overlay(), **(self._extras() if full else {})}
         suffix = STYLES[style_key]["suffix"] if full else "_proof"
         # proof always gets a fresh timestamped name and never overwrites
         try:
@@ -1967,7 +2494,7 @@ class App(QMainWindow):
 
     def _copy_caption(self):
         caption = self.caption_edit.text().strip()
-        sidecar = Path(str(self.output_path) + ".caption.txt") \
+        sidecar = Path(self.output_path).with_suffix(".caption.txt") \
             if self.output_path else None
         text = caption
         if not text and sidecar and sidecar.is_file():

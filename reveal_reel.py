@@ -40,9 +40,11 @@ import look as look_mod
 import motion
 import overlay as overlay_mod
 import postfx
+import publish
 import qa
 import studio_common
 from render_preset import apply_preset
+from textshape import draw_text, font_for, prepare, text_width
 from studio_common import (
     CUTOUT_MODEL_NAME,
     FPS,
@@ -779,9 +781,9 @@ def build_quote_words(
     stops = [tuple(channel / 255.0 for channel in stop) for stop in PALETTE_STOPS]
     for line_index, line in enumerate(lines):
         line_words = line.split()
-        widths = [float(font.getlength(word)) for word in line_words]  # type: ignore[attr-defined]
-        text_width = sum(widths) + space * max(0, len(line_words) - 1)
-        x = (width - text_width) / 2.0
+        widths = [text_width(font, word) for word in line_words]
+        line_width = sum(widths) + space * max(0, len(line_words) - 1)
+        x = (width - line_width) / 2.0
         y = 118.0 + line_index * int(SERIF_SIZE * 1.30)
         for word, word_width in zip(line_words, widths):
             color = lerp_stops(stops, word_index / max(1, total - 1))
@@ -849,7 +851,11 @@ def build_context(
         palette.x / width * 0.72 + palette.y / height * 0.28
     ).astype(np.float32)
 
-    quote_font = load_font(FONT_NAMES, SERIF_SIZE) if resolved_quote else None
+    prepare(*resolved_quote)
+    quote_font = (
+        font_for(load_font(FONT_NAMES, SERIF_SIZE), " ".join(resolved_quote))
+        if resolved_quote else None
+    )
     font_info = font_descriptor(quote_font) if quote_font is not None else None
     resolved_font_descriptor = dict(font_info) if font_info is not None else None
     quote_words = (
@@ -922,12 +928,8 @@ def render_quote(tt: float, ctx: RenderContext) -> Image.Image:
         temporary = Image.new(
             "RGBA", (int(word.width) + 14, int(SERIF_SIZE * 1.9)), (0, 0, 0, 0)
         )
-        ImageDraw.Draw(temporary).text(
-            (7, 2),
-            word.text,
-            font=ctx.quote_font,
-            fill=word.color + (int(255 * alpha),),
-        )
+        draw_text(temporary, (7, 2), word.text, ctx.quote_font,
+                  word.color + (int(255 * alpha),))
         layer.alpha_composite(
             temporary,
             (int(word.x) - 7, int(word.y - 2 + (1.0 - alpha) * 14)),
@@ -1237,6 +1239,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="on",
         help=safe_area_help,
     )
+    publish.add_publish_arguments(parser)
     look_mod.add_look_arguments(parser)
     return parser
 
@@ -1405,11 +1408,18 @@ def _write_still_outputs(options: ResolvedOptions, ctx: RenderContext) -> None:
     write_png_atomic(sheet, options.output)
 
 
-def _write_cover(ctx: RenderContext, output: Path, *, overwrite: bool) -> Path | None:
-    """Write the requested cover still from the composed reveal timeline."""
+def _write_cover(ctx: RenderContext, output: Path, *, overwrite: bool,
+                 post_images: bool = False) -> Path | None:
+    """Write the requested cover still from the composed reveal timeline.
+
+    ``post_images`` also writes the 4:5 post images from that frame, and implies
+    an automatic cover when none was asked for.
+    """
     value = str(getattr(ctx.look, "cover", "off") or "off").strip().lower()
     if value in {"", "off", "none", "false"}:
-        return None
+        if not post_images:
+            return None
+        value = "auto"
     if value == "auto":
         indexes = sorted({
             max(0, min(ctx.frame_count - 1, ctx.frame_count // 5)),
@@ -1430,8 +1440,12 @@ def _write_cover(ctx: RenderContext, output: Path, *, overwrite: bool) -> Path |
         output.with_name(f"{output.stem}_cover.png"),
         overwrite=overwrite,
     )
-    write_png_atomic(Image.fromarray(_compose_frame(ctx, index)), target)
+    frame = _compose_frame(ctx, index)
+    write_png_atomic(Image.fromarray(frame), target)
     print(f"wrote {target}")
+    if post_images:
+        publish.write_post_images(
+            frame, output, ctx.focus, ctx.placement, overwrite=overwrite)
     return target
 
 
@@ -1475,6 +1489,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         ffmpeg = ffprobe = None
         if not png_mode:
             ffmpeg, ffprobe = require_ffmpeg()
+        music = None if png_mode else publish.load_music(
+            args.music, args.music_start, ffprobe)
 
         resolution = options.resolution
         frame_count = int(resolution["frames"])
@@ -1588,9 +1604,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             crf=ctx.crf,
             ffmpeg=ffmpeg,
             ffprobe=ffprobe,
+            music=music,
         )
         _write_caption(args, options.output)
-        _write_cover(ctx, options.output, overwrite=bool(args.overwrite))
+        _write_cover(ctx, options.output, overwrite=bool(args.overwrite),
+                     post_images=args.post_images)
         print(f"wrote {options.output}")
         return 0
     except KeyboardInterrupt:

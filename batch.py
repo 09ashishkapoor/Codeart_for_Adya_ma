@@ -44,7 +44,7 @@ _PROCESS_TERMINATE = 0x0001
 _WIN32_JOB_API = None
 
 _CSV_COLUMNS = (
-    "index", "image", "output", "style", "seconds", "status",
+    "index", "image", "output", "style", "look", "seconds", "status",
     "exit_code", "elapsed_seconds", "log_tail",
 )
 _STATUSES = ("ok", "failed", "cancelled", "skipped")
@@ -59,10 +59,12 @@ class BatchItem:
     command: tuple[str, ...]
     style: str
     seconds: float
+    look: str = "default"
 
 
 def run_batch(items, *, manifest_dir, cancel_event=None, on_start=None,
-              on_finish=None, popen_kwargs=None, terminate=None, cpu_limit=None):
+              on_finish=None, popen_kwargs=None, terminate=None, cpu_limit=None,
+              previous=None):
     """Run ``items`` sequentially, returning one record per item.
 
     ``on_start(index, item)`` fires before a process is spawned and
@@ -74,6 +76,10 @@ def run_batch(items, *, manifest_dir, cancel_event=None, on_start=None,
 
     ``cpu_limit`` is a percentage of total machine CPU, or a callable returning
     one; a callable is re-read while rendering, so the limit can change live.
+
+    ``previous`` holds the records of an earlier run of the same ``items``.
+    Items that were ``ok`` then are kept as they are, so only the rest render,
+    and the manifest still describes the whole queue.
     """
 
     import ascii_gui  # lazy: ascii_gui imports batch inside its dialog opener
@@ -89,6 +95,9 @@ def run_batch(items, *, manifest_dir, cancel_event=None, on_start=None,
     records = []
     try:
         for index, item in enumerate(items):
+            if previous and previous[index]["status"] == "ok":
+                records.append(previous[index])
+                continue
             if cancel_event.is_set():
                 record = _skipped_record(index, item)
             else:
@@ -110,6 +119,7 @@ def _base_record(index, item, status, *, exit_code, elapsed, log_tail):
         "image": Path(item.image).name,
         "output": Path(item.output).name,
         "style": item.style,
+        "look": item.look,
         "seconds": float(item.seconds),
         "status": status,
         "exit_code": exit_code,
@@ -432,6 +442,7 @@ def _write_manifest(manifest_dir, records):
                     record["image"],
                     record["output"],
                     record["style"],
+                    record["look"],
                     record["seconds"],
                     record["status"],
                     "" if record["exit_code"] is None else record["exit_code"],

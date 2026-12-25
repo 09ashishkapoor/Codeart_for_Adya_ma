@@ -1,5 +1,5 @@
 #define MyAppName "ASCII Reel Studio"
-#define MyAppVersion "1.2.1"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "Ashish Kapoor"
 #define MyAppExeName "ASCII Reel Studio.exe"
 #define MyAppId "{{E3AAADF1-650F-459E-9AB9-9FFACE3EC719}"

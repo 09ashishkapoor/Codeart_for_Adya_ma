@@ -1,6 +1,6 @@
 # ASCII Reel Studio guide
 
-ASCII Reel Studio turns a photo into a vertical, silent H.264 reel at 1080 × 1920 and 30 fps. It offers two styles:
+ASCII Reel Studio turns a photo into a vertical H.264 reel at 1080 × 1920 and 30 fps, silent unless you add music. It offers two styles:
 
 - **Glyph art** maps brightness and edges to animated characters. It is designed as a seamless loop.
 - **Line reveal** draws contour strokes, floods them with colour, and finishes on the completed picture. It is an explicit one-shot, not a seamless loop.
@@ -118,8 +118,34 @@ Choose a source image and output folder, select **Keep photo** or **Cut out**, p
   ONNX model, and preprocessing controls become active. The model picker defaults to
   `models/depth_anything_v2_small.onnx` when that file exists; use **Model…** to
   choose another local ONNX file.
-- The same FX settings are inherited by **Batch queue…** for the queued run.
+- The same FX settings are inherited by **Batch queue** for the queued run.
 - Line reveal ignores these controls and uses its own palette.
+
+**Output** and **Music** apply to single renders and to the batch queue:
+
+- **Also save images for a post** writes `<reel>_cover.png` (9:16) and two 4:5 images, `<reel>_post_1.jpg` (the subject) and `<reel>_post_2.jpg` (a close-up).
+- **Music** puts an audio file in the reel and fades it out at the end.
+  **Start the song at** skips the opening of the song.
+  A song shorter than the reel fades out where it ends.
+
+### Batch queue
+
+1. Add photos or a folder.
+2. Click one or more looks.
+   They are numbered in the order you click them, and a second click removes one.
+3. Choose how to share them out.
+   **In turn** gives photo 1 the first look, photo 2 the second, and so on.
+   **Every look on every photo** makes one reel for each combination.
+4. Press **Check cut-outs…** to see every cut-out first.
+   Choose **Keep photo** where one lost a part you want.
+   The batch reuses these cut-outs, so the check costs no extra time.
+5. Press **Start batch**.
+
+- To give some photos their own look or background, select them and use the two lists under the queue.
+- **Mixes** saves the chosen looks under a name, loads them again, or deletes them.
+- **Retry unfinished** renders only what failed or was cancelled, and is available until you close the window or start another batch.
+- When the looks differ, each file name ends with its look, such as `photo_ascii_neon.mp4`.
+  Changes made in the look editor then apply only to **Basic**.
 
 The GUI names outputs `<source>_ascii.mp4` and `<source>_reveal.mp4`. For direct control over seed, margins, safe areas, and CRF, use the CLI below.
 
@@ -401,6 +427,19 @@ python ascii_reel.py --list-looks
 
 The resolved look is printed in the starting config line, so a render stays
 reproducible without re-reading the flags.
+
+Text in Devanagari, Bengali, and other joined scripts is shaped by Qt, so conjuncts and vowel signs are drawn correctly.
+
+### Music and post images (both styles)
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--music FILE` | none | put this audio file in the video, with a 1.5 s fade-out |
+| `--music-start SECONDS` | `0` | where in the audio file to start |
+| `--post-images` | off | also write a cover and two 4:5 JPEGs |
+
+`--music` only adds sound.
+To make the picture follow the beat, see `--audio` or `--bpm`.
 
 ### Glyph reveal intro
 

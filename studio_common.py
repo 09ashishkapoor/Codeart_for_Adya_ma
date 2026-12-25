@@ -1301,18 +1301,24 @@ def write_json_atomic(path, data) -> None:
 def write_png_atomic(image, path) -> None:
     """Write a PNG through a same-directory temporary file and replace."""
 
+    write_image_atomic(image, path, format="PNG")
+
+
+def write_image_atomic(image, path, *, format, **save_options) -> None:
+    """Write an image through a same-directory temporary file and replace."""
+
     destination = Path(path)
     temporary = None
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = _new_temp_file(destination.parent, ".png")
-        image.save(temporary, format="PNG")
+        temporary = _new_temp_file(destination.parent, destination.suffix)
+        image.save(temporary, format=format, **save_options)
         os.replace(temporary, destination)
         temporary = None
     except StudioError:
         raise
     except (OSError, ValueError) as exc:
-        raise StudioError(f"cannot write PNG {destination.name!r}: {_concise_detail(exc)}") from exc
+        raise StudioError(f"cannot write {format} {destination.name!r}: {_concise_detail(exc)}") from exc
     finally:
         _unlink_if_present(temporary)
 
@@ -1664,13 +1670,15 @@ def encode_video(
     crf=18,
     ffmpeg=None,
     ffprobe=None,
+    music=None,
 ):
     """Transactionally stream raw RGB24 frames into a verified H.264 MP4.
 
     Preflight happens before the frame iterable is consumed.  Encoding targets a
     unique temporary .mp4 beside the destination; only successful ffprobe
     verification permits ``os.replace`` onto the final path.  Any failure leaves
-    an existing final MP4 untouched and removes the temporary file.
+    an existing final MP4 untouched and removes the temporary file.  ``music``
+    is an optional checked :class:`publish.Music`; without it the MP4 is silent.
     """
 
     destination = _output_path(output_path)
@@ -1734,7 +1742,8 @@ def encode_video(
             _rate_text(fps_value),
             "-i",
             "pipe:0",
-            "-an",
+            *(music.input_args() if music else ()),
+            *(music.output_args(frame_count / fps_value) if music else ("-an",)),
             "-c:v",
             "libx264",
             "-preset",
@@ -1842,6 +1851,6 @@ __all__ = [
     "CutoutCache", "fit_subject", "subject_percentiles", "normalize_luminance",
     "load_font", "font_descriptor", "encode_video", "cleanup_temporary_videos",
     "output_artifact_paths", "unique_output_path",
-    "write_json_atomic", "dependency_versions",
+    "write_image_atomic", "write_json_atomic", "write_png_atomic", "dependency_versions",
     "close_stdin", "terminate_process",
 ]

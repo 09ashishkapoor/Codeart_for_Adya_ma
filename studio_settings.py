@@ -24,7 +24,7 @@ DEFAULT_PRESET = "living-color"
 
 def _defaults():
     return {"version": SETTINGS_VERSION, "out": "", "recent": [],
-            "batch_cpu": DEFAULT_BATCH_CPU, "preset": DEFAULT_PRESET}
+            "batch_cpu": DEFAULT_BATCH_CPU, "preset": DEFAULT_PRESET, "mixes": {}}
 
 
 def _path(path=None):
@@ -51,6 +51,17 @@ def _clean_recent(values):
     return recent
 
 
+def _clean_mixes(values):
+    """Keep named, non-empty lists of look names."""
+    mixes = {}
+    for name, looks in values.items():
+        looks = [look for look in looks if isinstance(look, str) and look.strip()] \
+            if isinstance(looks, (list, tuple)) else []
+        if isinstance(name, str) and name.strip() and looks:
+            mixes[name.strip()] = looks
+    return mixes
+
+
 def _sanitize(raw):
     settings = _defaults()
     if not isinstance(raw, dict):
@@ -72,6 +83,9 @@ def _sanitize(raw):
     preset = raw.get("preset")
     if isinstance(preset, str) and preset.strip():
         settings["preset"] = preset.strip()
+    mixes = raw.get("mixes")
+    if isinstance(mixes, dict):
+        settings["mixes"] = _clean_mixes(mixes)
     return settings
 
 
@@ -124,6 +138,19 @@ def remember_preset(name):
     return save_settings(settings)
 
 
+def saved_mixes():
+    """Return the named sets of looks saved in the batch window."""
+    return dict(load_settings()["mixes"])
+
+
+def save_mix(name, looks):
+    """Save a named set of looks, or delete it when ``looks`` is empty."""
+    settings = load_settings()
+    settings["mixes"].pop(name, None)
+    settings["mixes"][name] = list(looks)
+    return save_settings(settings)
+
+
 def recent_images():
     """Return the remembered source images, newest first."""
     return list(load_settings()["recent"])
@@ -132,5 +159,5 @@ def recent_images():
 __all__ = [
     "MAX_RECENT", "SETTINGS_NAME", "SETTINGS_VERSION", "load_settings",
     "recent_images", "remember_batch_cpu", "remember_image", "remember_out",
-    "remember_preset", "save_settings",
+    "remember_preset", "save_mix", "save_settings", "saved_mixes",
 ]
